@@ -1,0 +1,2549 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg"
+	_ "image/png"
+	"net/url"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+
+	"steam-sale-checker/internal/config"
+	"steam-sale-checker/internal/jpdev"
+	"steam-sale-checker/internal/steam"
+)
+
+const (
+	viewModeSales          = "セール一覧"
+	viewModeWishlistOnSale = "ウィッシュリスト (セール中)"
+	viewModeWishlistAll    = "ウィッシュリスト (全件)"
+	maxCachedImages        = 400
+)
+
+type classifiedGame struct {
+	Game   steam.GameItem
+	Origin jpdev.Result
+}
+
+type detailMediaItem struct {
+	ThumbURL string
+	FullURL  string
+	IsVideo  bool
+	Movie    steam.MovieItem
+}
+
+// badgeBox renders a compact rounded pill badge with custom background and text colors.
+type badgeBox struct {
+	bg   *canvas.Rectangle
+	text *canvas.Text
+	root *fyne.Container
+}
+
+func newBadgeBox(initial string, textSize float32, bgCol, fgCol color.Color, minW float32) *badgeBox {
+	bg := canvas.NewRectangle(bgCol)
+	bg.CornerRadius = 5
+	if minW > 0 {
+		bg.SetMinSize(fyne.NewSize(minW, textSize+10))
+	}
+
+	txt := canvas.NewText(initial, fgCol)
+	txt.TextSize = textSize
+	txt.TextStyle = fyne.TextStyle{Bold: true}
+	txt.Alignment = fyne.TextAlignCenter
+
+	padded := container.New(layout.NewCustomPaddedLayout(3, 3, 8, 8), txt)
+	root := container.NewStack(bg, container.NewCenter(padded))
+	return &badgeBox{bg: bg, text: txt, root: root}
+}
+
+func (b *badgeBox) Set(label string, bgCol, fgCol color.Color) {
+	b.text.Text = label
+	b.text.Color = fgCol
+	b.bg.FillColor = bgCol
+	b.bg.Refresh()
+	b.text.Refresh()
+}
+
+// strikePrice renders a muted original price with a crisp horizontal strikethrough line.
+type strikePrice struct {
+	text *canvas.Text
+	line *canvas.Line
+	root *fyne.Container
+}
+
+func newStrikePrice(textSize float32, col color.Color) *strikePrice {
+	txt := canvas.NewText("", col)
+	txt.TextSize = textSize
+
+	line := canvas.NewLine(col)
+	line.StrokeWidth = 1.4
+
+	lineOverlay := container.NewVBox(layout.NewSpacer(), line, layout.NewSpacer())
+	root := container.NewStack(txt, lineOverlay)
+	return &strikePrice{text: txt, line: line, root: root}
+}
+
+func (s *strikePrice) Set(price string, col color.Color) {
+	s.text.Text = price
+	s.text.Color = col
+	s.line.StrokeColor = col
+	if price == "" {
+		s.line.Hide()
+	} else {
+		s.line.Show()
+	}
+	s.text.Refresh()
+	s.line.Refresh()
+}
+
+// listRowRefs holds typed widget references for each recycled row in the game list.
+type listRowRefs struct {
+	card          *cardSurface
+	thumb         *canvas.Image
+	titleRT       *widget.RichText
+	titleSeg      *widget.TextSegment
+	discountBox   *badgeBox
+	origPrice     *strikePrice
+	arrowTxt      *canvas.Text
+	finalPrice    *canvas.Text
+	reviewTxt     *canvas.Text
+	originBadge   *badgeBox
+	wishlistBadge *badgeBox
+	ownedBadge    *badgeBox
+	devLabel      *widget.Label
+	reasonLabel   *widget.Label
+}
+
+// AppUI manages the Fyne GUI state and interactions.
+type AppUI struct {
+	fyneApp    fyne.App
+	window     fyne.Window
+	themeObj   *JapaneseTheme
+	steamCli   *steam.Client
+	classifier *jpdev.Classifier
+
+	// Persisted user configuration
+	configPath string
+	cfg        *config.Config
+
+	// User library / wishlist state
+	userMu          sync.RWMutex
+	ownedSet        map[int]bool
+	wishlistSet     map[int]bool
+	wishlistEntries []steam.WishlistEntry
+
+	// Catalog state
+	tags          []steam.Tag
+	tagNameByID   map[int]string
+	tagIDByName   map[string]int
+	tagIDByOption map[string]int
+
+	allGames        []classifiedGame
+	filteredGames   []classifiedGame
+	totalMatching   int
+	currentOffset   int
+	nextFetchOffset int
+	activeSearch    string
+	selectedIdx     int
+
+	// Image cache (URL -> decoded image.Image)
+	imgMu       sync.RWMutex
+	imgCache    map[string]image.Image
+	imgOrder    []string
+	imgInFlight map[string]bool
+	imgSem      chan struct{}
+	placeholder image.Image
+
+	// Row references keyed by template root object
+	rowRefs map[fyne.CanvasObject]*listRowRefs
+
+	// Top Controls
+	viewModeSelect    *widget.Select
+	originSelect      *widget.Select
+	tagSelect         *widget.Select
+	discountSelect    *widget.Select
+	maxPriceSelect    *widget.Select
+	minReviewSelect   *widget.Select
+	sortSelect        *widget.Select
+	countSelect       *widget.Select
+	searchEntry       *imeEntry
+	searchBtn         *widget.Button
+	clearSearchBtn    *widget.Button
+	hideOwnedCheck    *widget.Check
+	wishlistOnlyCheck *widget.Check
+	fetchBtn          *widget.Button
+	wikidataBtn       *widget.Button
+	accountBtn        *widget.Button
+	themeToggleBtn    *widget.Button
+	statusLabel       *widget.Label
+	statsLabel        *widget.Label
+	progressBar       *widget.ProgressBarInfinite
+
+	// Left Pane + Pager
+	gameList     *widget.List
+	firstPageBtn *widget.Button
+	prevPageBtn  *widget.Button
+	nextPageBtn  *widget.Button
+	loadMoreBtn  *widget.Button
+	pageLabel    *widget.Label
+
+	// Right Detail Pane
+	detailPreview    *tappablePreview
+	detailMedia      []detailMediaItem
+	detailMediaIdx   int
+	detailAppIDShown int
+	detailThumbsBox  *fyne.Container
+	detailThumbs     []*tappableThumb
+	detailTitleRT    *widget.RichText
+	detailTitleSeg   *widget.TextSegment
+	detailMetaRow    *widget.Label
+	detailUserFlags  *widget.Label
+	detailPriceCard  *cardSurface
+	detailDiscount   *badgeBox
+	detailOrigPrice  *strikePrice
+	detailArrow      *canvas.Text
+	detailFinalPrice *canvas.Text
+	detailPriceRow   *fyne.Container
+	detailSaleEnd    *widget.Label
+	detailDeckBadge  *badgeBox
+	detailOriginCard *cardSurface
+	detailOrigin     *widget.Label
+	detailDev        *widget.Label
+	detailPub        *widget.Label
+	detailReviews    *canvas.Text
+	detailTagChips   *fyne.Container
+	detailDescStatus *widget.Label
+	detailDesc       *jpRichDesc
+	lightboxImg      *canvas.Image
+	lightboxURL      string
+	openStoreBtn     *widget.Button
+	openClientBtn    *widget.Button
+	openSteamDBBtn   *widget.Button
+	copyURLBtn       *widget.Button
+	markJPBtn        *widget.Button
+	markForeignBtn   *widget.Button
+	clearMarkBtn     *widget.Button
+}
+
+var (
+	// Iconic Steam sale discount green palette (high contrast in both Light and Dark mode)
+	steamDiscountBg = color.NRGBA{R: 76, G: 107, B: 34, A: 255}  // #4C6B22
+	steamDiscountFg = color.NRGBA{R: 190, G: 238, B: 17, A: 255} // #BEEE11
+	normalPriceBg   = color.NRGBA{R: 84, G: 92, B: 104, A: 255}
+
+	// Developer origin, Steam Deck & user status badge colors
+	originJPBg      = color.NRGBA{R: 198, G: 44, B: 56, A: 255}
+	originForeignBg = color.NRGBA{R: 62, G: 84, B: 104, A: 255}
+	originUnknownBg = color.NRGBA{R: 108, G: 112, B: 120, A: 255}
+	wishlistBadgeBg = color.NRGBA{R: 204, G: 138, B: 0, A: 255}
+	ownedBadgeBg    = color.NRGBA{R: 38, G: 118, B: 132, A: 255}
+	deckVerifiedBg  = color.NRGBA{R: 46, G: 125, B: 50, A: 255}
+	deckPlayableBg  = color.NRGBA{R: 180, G: 120, B: 18, A: 255}
+	badgeWhiteFg    = color.NRGBA{R: 250, G: 252, B: 255, A: 255}
+)
+
+// NewAppUI constructs the main window and loads saved configuration.
+func NewAppUI(a fyne.App, dataDir string, th ...*JapaneseTheme) *AppUI {
+	cfgPath := filepath.Join(dataDir, "config.json")
+	cfg, err := config.Load(cfgPath)
+	if err != nil || cfg == nil {
+		cfg = &config.Config{Theme: "dark"}
+	}
+
+	var themeObj *JapaneseTheme
+	if len(th) > 0 && th[0] != nil {
+		themeObj = th[0]
+	} else {
+		themeObj = NewJapaneseThemeWithMode(cfg.Theme != "light")
+	}
+	themeObj.SetDark(cfg.Theme != "light")
+	a.Settings().SetTheme(themeObj)
+
+	w := a.NewWindow("Steam セールチェッカー (日本デベロッパー対応)")
+	w.Resize(fyne.NewSize(1400, 880))
+
+	u := &AppUI{
+		fyneApp:       a,
+		window:        w,
+		themeObj:      themeObj,
+		steamCli:      steam.NewClient(),
+		classifier:    jpdev.NewClassifier(dataDir),
+		configPath:    cfgPath,
+		cfg:           cfg,
+		ownedSet:      make(map[int]bool),
+		wishlistSet:   make(map[int]bool),
+		tagNameByID:   make(map[int]string),
+		tagIDByName:   make(map[string]int),
+		tagIDByOption: make(map[string]int),
+		selectedIdx:   -1,
+		imgCache:      make(map[string]image.Image),
+		imgInFlight:   make(map[string]bool),
+		imgSem:        make(chan struct{}, 6),
+		placeholder:   makePlaceholderImage(196, 78),
+		rowRefs:       make(map[fyne.CanvasObject]*listRowRefs),
+	}
+
+	u.buildLayout()
+	u.registerShortcuts()
+	u.updateAccountButtonLabel()
+	u.updateThemeButtonLabel()
+	u.updateStatsLabel()
+
+	// Start initial background fetch only after Fyne's event loop has started.
+	a.Lifecycle().SetOnStarted(func() {
+		go u.initialLoad()
+	})
+
+	return u
+}
+
+// Window returns the primary Fyne window.
+func (u *AppUI) Window() fyne.Window {
+	return u.window
+}
+
+func (u *AppUI) isDark() bool {
+	return u.themeObj == nil || u.themeObj.IsDark()
+}
+
+func (u *AppUI) cardColors() (bg, border color.Color) {
+	if u.isDark() {
+		return color.NRGBA{R: 28, G: 38, B: 50, A: 255}, color.NRGBA{R: 46, G: 64, B: 84, A: 255}
+	}
+	return color.NRGBA{R: 255, G: 255, B: 255, A: 255}, color.NRGBA{R: 214, G: 224, B: 236, A: 255}
+}
+
+func (u *AppUI) salePriceColor() color.Color {
+	if !u.isDark() {
+		return color.NRGBA{R: 0, G: 96, B: 176, A: 255}
+	}
+	return color.NRGBA{R: 118, G: 214, B: 255, A: 255}
+}
+
+func (u *AppUI) mutedTextColor() color.Color {
+	if !u.isDark() {
+		return color.NRGBA{R: 100, G: 112, B: 126, A: 255}
+	}
+	return color.NRGBA{R: 152, G: 168, B: 184, A: 255}
+}
+
+func (u *AppUI) reviewColor(percent int) color.Color {
+	switch {
+	case percent >= 80:
+		if u.isDark() {
+			return color.NRGBA{R: 102, G: 192, B: 244, A: 255} // Steam Positive Blue
+		}
+		return color.NRGBA{R: 12, G: 116, B: 184, A: 255}
+	case percent >= 70:
+		if u.isDark() {
+			return color.NRGBA{R: 145, G: 190, B: 215, A: 255}
+		}
+		return color.NRGBA{R: 48, G: 120, B: 160, A: 255}
+	case percent >= 40:
+		if u.isDark() {
+			return color.NRGBA{R: 214, G: 174, B: 96, A: 255} // Mixed Amber
+		}
+		return color.NRGBA{R: 176, G: 118, B: 16, A: 255}
+	default:
+		return color.NRGBA{R: 216, G: 96, B: 88, A: 255} // Negative Red
+	}
+}
+
+func originBadgeColors(o jpdev.Origin) (color.Color, color.Color) {
+	switch o {
+	case jpdev.OriginJP:
+		return originJPBg, badgeWhiteFg
+	case jpdev.OriginForeign:
+		return originForeignBg, badgeWhiteFg
+	default:
+		return originUnknownBg, badgeWhiteFg
+	}
+}
+
+func (u *AppUI) isWishlistMode() bool {
+	if u.viewModeSelect == nil {
+		return false
+	}
+	return u.viewModeSelect.Selected == viewModeWishlistOnSale || u.viewModeSelect.Selected == viewModeWishlistAll
+}
+
+func (u *AppUI) isOwned(appID int) bool {
+	u.userMu.RLock()
+	defer u.userMu.RUnlock()
+	return u.ownedSet[appID]
+}
+
+func (u *AppUI) isWishlisted(appID int) bool {
+	u.userMu.RLock()
+	defer u.userMu.RUnlock()
+	return u.wishlistSet[appID]
+}
+
+func (u *AppUI) registerShortcuts() {
+	// Ctrl+F -> focus search box
+	u.window.Canvas().AddShortcut(&desktop.CustomShortcut{
+		KeyName:  fyne.KeyF,
+		Modifier: fyne.KeyModifierControl,
+	}, func(_ fyne.Shortcut) {
+		u.window.Canvas().Focus(u.searchEntry)
+	})
+
+	// Ctrl+R -> refresh current view
+	u.window.Canvas().AddShortcut(&desktop.CustomShortcut{
+		KeyName:  fyne.KeyR,
+		Modifier: fyne.KeyModifierControl,
+	}, func(_ fyne.Shortcut) {
+		go u.fetchCurrentView(u.currentOffset, false)
+	})
+}
+
+func (u *AppUI) buildLayout() {
+	// Row 1: Primary catalog & filter selects (set initial selections BEFORE attaching OnChanged)
+	u.viewModeSelect = widget.NewSelect(
+		[]string{viewModeSales, viewModeWishlistOnSale, viewModeWishlistAll},
+		nil,
+	)
+	u.viewModeSelect.SetSelected(viewModeSales)
+
+	u.originSelect = widget.NewSelect(
+		[]string{"すべて", "日本開発のみ", "海外開発のみ", "未判定のみ", "日本＋未判定"},
+		nil,
+	)
+	u.originSelect.SetSelected("すべて")
+
+	u.tagSelect = widget.NewSelect([]string{"(すべてのタグ)"}, nil)
+	u.tagSelect.SetSelected("(すべてのタグ)")
+
+	u.discountSelect = widget.NewSelect(
+		[]string{"1%以上", "20%以上", "30%以上", "50%以上", "70%以上", "80%以上"},
+		nil,
+	)
+	u.discountSelect.SetSelected("1%以上")
+
+	u.maxPriceSelect = widget.NewSelect(
+		[]string{"価格すべて", "¥500以下", "¥1,000以下", "¥2,000以下", "¥3,000以下", "¥5,000以下"},
+		nil,
+	)
+	u.maxPriceSelect.SetSelected("価格すべて")
+
+	u.minReviewSelect = widget.NewSelect(
+		[]string{"評価すべて", "好評以上(70%+)", "非常に好評(80%+)", "圧倒的(95%+)"},
+		nil,
+	)
+	u.minReviewSelect.SetSelected("評価すべて")
+
+	u.sortSelect = widget.NewSelect(
+		[]string{
+			"人気順 (Steam)",
+			"トップセラー (Steam)",
+			"新着トレンド (Steam)",
+			"ウィッシュリスト優先",
+			"値引き率が高い順",
+			"価格が安い順",
+			"レビュー評価順",
+		},
+		nil,
+	)
+	u.sortSelect.SetSelected("人気順 (Steam)")
+
+	u.countSelect = widget.NewSelect([]string{"50件", "100件", "200件", "500件"}, nil)
+	u.countSelect.SetSelected("100件")
+
+	// Row 2: Search + toggles + action buttons
+	u.searchEntry = newIMEEntry(u.window)
+	u.searchEntry.SetPlaceHolder("タイトル / 開発元 / タグ名 (例: ローグライク, ドット絵 ホラー) → 検索 or Enter (Ctrl+F)")
+	u.searchEntry.OnSubmitted = func(_ string) {
+		u.triggerSearch()
+	}
+
+	u.searchBtn = widget.NewButtonWithIcon("検索", theme.SearchIcon(), func() {
+		u.triggerSearch()
+	})
+	u.searchBtn.Importance = widget.HighImportance
+
+	u.clearSearchBtn = widget.NewButton("クリア", func() {
+		u.clearSearch()
+	})
+
+	u.hideOwnedCheck = widget.NewCheck("所持済みを隠す", nil)
+	u.hideOwnedCheck.SetChecked(u.cfg.HideOwned)
+
+	u.wishlistOnlyCheck = widget.NewCheck("★WLのみ", nil)
+
+	u.fetchBtn = widget.NewButtonWithIcon("更新", theme.ViewRefreshIcon(), func() {
+		go u.fetchCurrentView(0, false)
+	})
+
+	u.wikidataBtn = widget.NewButtonWithIcon("WD更新", theme.DownloadIcon(), func() {
+		go u.syncWikidata()
+	})
+
+	u.accountBtn = widget.NewButtonWithIcon("Steam連携", theme.SettingsIcon(), func() {
+		u.showAccountSettingsDialog()
+	})
+
+	u.themeToggleBtn = widget.NewButton("ライト", func() {
+		u.toggleTheme()
+	})
+
+	u.progressBar = widget.NewProgressBarInfinite()
+	u.progressBar.Hide()
+
+	filterFlow := container.New(newFlowWrapLayout(10, 6, 1360),
+		container.NewHBox(widget.NewLabel("表示:"), u.viewModeSelect),
+		container.NewHBox(widget.NewLabel("開発元:"), u.originSelect),
+		container.NewHBox(widget.NewLabel("タグ:"), u.tagSelect),
+		container.NewHBox(widget.NewLabel("割引:"), u.discountSelect),
+		container.NewHBox(widget.NewLabel("上限:"), u.maxPriceSelect),
+		container.NewHBox(widget.NewLabel("評価:"), u.minReviewSelect),
+		container.NewHBox(widget.NewLabel("並び:"), u.sortSelect),
+		container.NewHBox(widget.NewLabel("件数:"), u.countSelect),
+	)
+
+	row2Right := container.NewHBox(
+		u.searchBtn,
+		u.clearSearchBtn,
+		u.hideOwnedCheck,
+		u.wishlistOnlyCheck,
+		u.fetchBtn,
+		u.wikidataBtn,
+		u.accountBtn,
+		u.themeToggleBtn,
+	)
+	row2 := container.NewBorder(nil, nil, nil, row2Right, u.searchEntry)
+
+	u.statsLabel = widget.NewLabel("読み込み待機中...")
+	u.statusLabel = widget.NewLabel("準備中...")
+
+	topBox := container.NewVBox(
+		filterFlow,
+		row2,
+		widget.NewSeparator(),
+		container.NewBorder(nil, nil, u.statsLabel, u.statusLabel, u.progressBar),
+		widget.NewSeparator(),
+	)
+
+	// Left Pane: Card-Styled Game List
+	u.gameList = widget.NewList(
+		func() int { return len(u.filteredGames) },
+		func() fyne.CanvasObject {
+			img := canvas.NewImageFromImage(u.placeholder)
+			img.FillMode = canvas.ImageFillContain
+			img.SetMinSize(fyne.NewSize(196, 80))
+
+			titleSeg := &widget.TextSegment{
+				Text: "Game Title",
+				Style: widget.RichTextStyle{
+					SizeName:  theme.SizeNameSubHeadingText,
+					TextStyle: fyne.TextStyle{Bold: true},
+					Inline:    true,
+				},
+			}
+			titleRT := widget.NewRichText(titleSeg)
+			titleRT.Truncation = fyne.TextTruncateEllipsis
+
+			discountBox := newBadgeBox("-50%", 16, steamDiscountBg, steamDiscountFg, 66)
+			origPrice := newStrikePrice(13, u.mutedTextColor())
+
+			arrowTxt := canvas.NewText("→", u.mutedTextColor())
+			arrowTxt.TextSize = 14
+
+			finalPrice := canvas.NewText("¥0", u.salePriceColor())
+			finalPrice.TextSize = 19
+			finalPrice.TextStyle = fyne.TextStyle{Bold: true}
+
+			reviewTxt := canvas.NewText("", u.mutedTextColor())
+			reviewTxt.TextSize = 12
+			reviewTxt.TextStyle = fyne.TextStyle{Bold: true}
+
+			priceRow := container.NewHBox(
+				discountBox.root,
+				container.NewCenter(origPrice.root),
+				container.NewCenter(arrowTxt),
+				container.NewCenter(finalPrice),
+				layout.NewSpacer(),
+				container.NewCenter(reviewTxt),
+			)
+
+			originBadge := newBadgeBox("未判定", 11, originUnknownBg, badgeWhiteFg, 64)
+			wishlistBadge := newBadgeBox("★WL", 11, wishlistBadgeBg, badgeWhiteFg, 48)
+			wishlistBadge.root.Hide()
+			ownedBadge := newBadgeBox("所持済", 11, ownedBadgeBg, badgeWhiteFg, 52)
+			ownedBadge.root.Hide()
+
+			badges := container.NewHBox(
+				container.NewCenter(originBadge.root),
+				container.NewCenter(wishlistBadge.root),
+				container.NewCenter(ownedBadge.root),
+			)
+
+			devLabel := widget.NewLabel("開発: - / 販売: -")
+			devLabel.Truncation = fyne.TextTruncateEllipsis
+
+			devRow := container.NewBorder(nil, nil, badges, nil, devLabel)
+
+			reasonLabel := widget.NewLabel("根拠: -")
+			reasonLabel.Truncation = fyne.TextTruncateEllipsis
+			reasonLabel.Importance = widget.LowImportance
+
+			textCol := container.NewVBox(titleRT, priceRow, devRow, reasonLabel)
+			inner := container.NewBorder(nil, nil, img, nil, textCol)
+
+			cBg, cBorder := u.cardColors()
+			card := newCardSurface(inner, cBg, cBorder, 6, 10)
+			rowRoot := container.New(layout.NewCustomPaddedLayout(3, 3, 4, 6), card.root)
+
+			u.rowRefs[rowRoot] = &listRowRefs{
+				card:          card,
+				thumb:         img,
+				titleRT:       titleRT,
+				titleSeg:      titleSeg,
+				discountBox:   discountBox,
+				origPrice:     origPrice,
+				arrowTxt:      arrowTxt,
+				finalPrice:    finalPrice,
+				reviewTxt:     reviewTxt,
+				originBadge:   originBadge,
+				wishlistBadge: wishlistBadge,
+				ownedBadge:    ownedBadge,
+				devLabel:      devLabel,
+				reasonLabel:   reasonLabel,
+			}
+			return rowRoot
+		},
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			if id < 0 || id >= len(u.filteredGames) {
+				return
+			}
+			refs, ok := u.rowRefs[obj]
+			if !ok {
+				return
+			}
+
+			cBg, cBorder := u.cardColors()
+			refs.card.SetColors(cBg, cBorder)
+
+			cg := u.filteredGames[id]
+			g := cg.Game
+
+			refs.thumb.Image = u.getOrLoadImage(g.ThumbnailURL)
+			refs.thumb.Refresh()
+
+			refs.titleSeg.Text = g.Name
+			refs.titleRT.Refresh()
+
+			muted := u.mutedTextColor()
+			if g.DiscountPercent > 0 {
+				refs.discountBox.Set(fmt.Sprintf("-%d%%", g.DiscountPercent), steamDiscountBg, steamDiscountFg)
+				refs.origPrice.Set(g.FormattedOriginal, muted)
+				refs.arrowTxt.Text = "→"
+				refs.arrowTxt.Color = muted
+				refs.arrowTxt.Refresh()
+				refs.finalPrice.Text = g.FormattedFinal
+				refs.finalPrice.Color = u.salePriceColor()
+				refs.finalPrice.Refresh()
+			} else {
+				if g.FormattedFinal != "" {
+					refs.discountBox.Set("定価", normalPriceBg, badgeWhiteFg)
+					refs.finalPrice.Text = g.FormattedFinal
+				} else {
+					refs.discountBox.Set("未発売/無料", normalPriceBg, badgeWhiteFg)
+					refs.finalPrice.Text = "-"
+				}
+				refs.origPrice.Set("", muted)
+				refs.arrowTxt.Text = ""
+				refs.arrowTxt.Refresh()
+				refs.finalPrice.Color = muted
+				refs.finalPrice.Refresh()
+			}
+
+			if g.ReviewScoreLabel != "" && g.ReviewCount > 0 {
+				refs.reviewTxt.Text = fmt.Sprintf("%s %d%% (%s件)", g.ReviewScoreLabel, g.ReviewPercent, formatCommaInt(g.ReviewCount))
+				refs.reviewTxt.Color = u.reviewColor(g.ReviewPercent)
+			} else {
+				refs.reviewTxt.Text = ""
+				refs.reviewTxt.Color = muted
+			}
+			refs.reviewTxt.Refresh()
+
+			obg, ofg := originBadgeColors(cg.Origin.Origin)
+			refs.originBadge.Set(cg.Origin.Origin.LabelJP(), obg, ofg)
+
+			if u.isWishlisted(g.AppID) {
+				refs.wishlistBadge.root.Show()
+			} else {
+				refs.wishlistBadge.root.Hide()
+			}
+			if u.isOwned(g.AppID) {
+				refs.ownedBadge.root.Show()
+			} else {
+				refs.ownedBadge.root.Hide()
+			}
+
+			devText := strings.Join(g.Developers, ", ")
+			if devText == "" {
+				devText = "(開発元不明)"
+			}
+			pubText := strings.Join(g.Publishers, ", ")
+			refs.devLabel.SetText(fmt.Sprintf("開発: %s  /  販売: %s", devText, pubText))
+
+			if cg.Origin.HasJPPublisherNote {
+				refs.reasonLabel.Importance = widget.WarningImportance
+			} else {
+				refs.reasonLabel.Importance = widget.LowImportance
+			}
+			refs.reasonLabel.SetText("根拠: " + cg.Origin.Reason)
+			refs.reasonLabel.Refresh()
+		},
+	)
+	u.gameList.OnSelected = func(id widget.ListItemID) {
+		u.selectedIdx = id
+		u.updateDetailPanel()
+	}
+
+	// Pager bar at the bottom of the left game list
+	u.firstPageBtn = widget.NewButton("« 最初", func() {
+		go u.fetchCurrentView(0, false)
+	})
+	u.prevPageBtn = widget.NewButton("‹ 前へ", func() {
+		step := u.selectedFetchCount()
+		prev := u.currentOffset - step
+		if prev < 0 {
+			prev = 0
+		}
+		go u.fetchCurrentView(prev, false)
+	})
+	u.pageLabel = widget.NewLabel("ページ 1 / 1")
+	u.pageLabel.Alignment = fyne.TextAlignCenter
+
+	u.nextPageBtn = widget.NewButton("次へ ›", func() {
+		next := u.nextFetchOffset
+		if next <= u.currentOffset {
+			next = u.currentOffset + u.selectedFetchCount()
+		}
+		go u.fetchCurrentView(next, false)
+	})
+	u.loadMoreBtn = widget.NewButton("+さらに追加", func() {
+		next := u.nextFetchOffset
+		if next <= u.currentOffset {
+			next = u.currentOffset + u.selectedFetchCount()
+		}
+		go u.fetchCurrentView(next, true)
+	})
+
+	pagerBar := container.NewVBox(
+		widget.NewSeparator(),
+		container.NewBorder(
+			nil, nil,
+			container.NewHBox(u.firstPageBtn, u.prevPageBtn),
+			container.NewHBox(u.nextPageBtn, u.loadMoreBtn),
+			u.pageLabel,
+		),
+	)
+	leftPane := container.NewBorder(nil, pagerBar, nil, nil, u.gameList)
+
+	// Right Pane: Rich Steam Store Mini-Page Detail Panel
+	u.detailPreview = newTappablePreview(u.placeholder, fyne.NewSize(460, 295), func() {
+		u.onPreviewTapped()
+	})
+
+	u.detailThumbsBox = container.New(newFlowWrapLayout(6, 6, 480))
+	u.detailThumbsBox.Hide()
+
+	u.detailTitleSeg = &widget.TextSegment{
+		Text: "左の一覧からゲームを選択してください",
+		Style: widget.RichTextStyle{
+			SizeName:  theme.SizeNameHeadingText,
+			TextStyle: fyne.TextStyle{Bold: true},
+		},
+	}
+	u.detailTitleRT = widget.NewRichText(u.detailTitleSeg)
+	u.detailTitleRT.Wrapping = fyne.TextWrapBreak
+
+	u.detailMetaRow = widget.NewLabel("")
+	u.detailMetaRow.Importance = widget.LowImportance
+	u.detailMetaRow.Wrapping = fyne.TextWrapBreak
+
+	u.detailUserFlags = widget.NewLabel("")
+	u.detailUserFlags.TextStyle = fyne.TextStyle{Bold: true}
+
+	u.detailDeckBadge = newBadgeBox("", 11, deckVerifiedBg, badgeWhiteFg, 0)
+	u.detailDeckBadge.root.Hide()
+
+	u.detailDiscount = newBadgeBox("-0%", 22, steamDiscountBg, steamDiscountFg, 86)
+	u.detailOrigPrice = newStrikePrice(16, u.mutedTextColor())
+	u.detailArrow = canvas.NewText("→", u.mutedTextColor())
+	u.detailArrow.TextSize = 18
+	u.detailFinalPrice = canvas.NewText("", u.salePriceColor())
+	u.detailFinalPrice.TextSize = 26
+	u.detailFinalPrice.TextStyle = fyne.TextStyle{Bold: true}
+
+	u.detailPriceRow = container.NewHBox(
+		u.detailDiscount.root,
+		container.NewCenter(u.detailOrigPrice.root),
+		container.NewCenter(u.detailArrow),
+		container.NewCenter(u.detailFinalPrice),
+	)
+	u.detailSaleEnd = widget.NewLabel("")
+	u.detailSaleEnd.Importance = widget.LowImportance
+	u.detailSaleEnd.Wrapping = fyne.TextWrapBreak
+
+	u.openStoreBtn = widget.NewButtonWithIcon("Steam ストア", theme.ComputerIcon(), func() {
+		if cg, ok := u.currentSelected(); ok {
+			u.openExternalURL(cg.Game.StoreURL)
+		}
+	})
+	u.openStoreBtn.Importance = widget.HighImportance
+	u.openStoreBtn.Disable()
+
+	u.openClientBtn = widget.NewButton("Steamクライアント", func() {
+		if cg, ok := u.currentSelected(); ok {
+			u.openExternalURL(fmt.Sprintf("steam://store/%d", cg.Game.AppID))
+		}
+	})
+	u.openClientBtn.Disable()
+
+	u.openSteamDBBtn = widget.NewButton("SteamDB(最安履歴)", func() {
+		if cg, ok := u.currentSelected(); ok {
+			u.openExternalURL(fmt.Sprintf("https://steamdb.info/app/%d/", cg.Game.AppID))
+		}
+	})
+	u.openSteamDBBtn.Disable()
+
+	u.copyURLBtn = widget.NewButtonWithIcon("URLコピー", theme.ContentCopyIcon(), func() {
+		if cg, ok := u.currentSelected(); ok {
+			u.window.Clipboard().SetContent(cg.Game.StoreURL)
+			u.statusLabel.SetText("ストアURLをコピーしました")
+		}
+	})
+	u.copyURLBtn.Disable()
+
+	actionRow := container.NewGridWithColumns(2,
+		u.openStoreBtn, u.openClientBtn,
+		u.openSteamDBBtn, u.copyURLBtn,
+	)
+
+	cBg, cBorder := u.cardColors()
+	u.detailPriceCard = newCardSurface(
+		container.NewVBox(u.detailPriceRow, u.detailSaleEnd, actionRow),
+		cBg, cBorder, 10, 12,
+	)
+	u.detailPriceCard.root.Hide()
+
+	u.detailReviews = canvas.NewText("", u.mutedTextColor())
+	u.detailReviews.TextSize = 14
+	u.detailReviews.TextStyle = fyne.TextStyle{Bold: true}
+
+	u.detailOrigin = widget.NewLabel("")
+	u.detailOrigin.Wrapping = fyne.TextWrapBreak
+
+	u.detailDev = widget.NewLabel("")
+	u.detailDev.Wrapping = fyne.TextWrapBreak
+
+	u.detailPub = widget.NewLabel("")
+	u.detailPub.Wrapping = fyne.TextWrapBreak
+
+	u.markJPBtn = widget.NewButton("日本に登録", func() {
+		u.applyManualOverride(jpdev.OriginJP)
+	})
+	u.markForeignBtn = widget.NewButton("海外に登録", func() {
+		u.applyManualOverride(jpdev.OriginForeign)
+	})
+	u.clearMarkBtn = widget.NewButton("手動解除", func() {
+		u.applyManualOverride(jpdev.OriginUnknown)
+	})
+	u.markJPBtn.Disable()
+	u.markForeignBtn.Disable()
+	u.clearMarkBtn.Disable()
+
+	u.detailOriginCard = newCardSurface(
+		container.NewVBox(
+			u.detailOrigin,
+			u.detailDev,
+			u.detailPub,
+			widget.NewLabelWithStyle("デベロッパー判定の手動補正 (ローカル保存):", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			container.NewHBox(u.markJPBtn, u.markForeignBtn, u.clearMarkBtn),
+		),
+		cBg, cBorder, 8, 10,
+	)
+	u.detailOriginCard.root.Hide()
+
+	u.detailTagChips = container.New(newFlowWrapLayout(6, 6, 480))
+
+	u.detailDescStatus = widget.NewLabel("")
+	u.detailDescStatus.Importance = widget.LowImportance
+	u.detailDesc = newJPRichDesc(u.isDark)
+
+	metaStatusLine := container.NewHBox(
+		container.NewCenter(u.detailDeckBadge.root),
+		u.detailUserFlags,
+	)
+
+	detailContent := container.New(layout.NewCustomPaddedLayout(6, 16, 10, 14),
+		container.NewVBox(
+			u.detailPreview,
+			u.detailThumbsBox,
+			u.detailTitleRT,
+			u.detailMetaRow,
+			metaStatusLine,
+			u.detailPriceCard.root,
+			u.detailReviews,
+			u.detailOriginCard.root,
+			widget.NewLabelWithStyle("タグ (クリックで検索):", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			u.detailTagChips,
+			widget.NewSeparator(),
+			widget.NewLabelWithStyle("このゲームについて", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			u.detailDescStatus,
+			u.detailDesc,
+		),
+	)
+	detailScroll := container.NewVScroll(detailContent)
+
+	split := container.NewHSplit(leftPane, detailScroll)
+	split.Offset = 0.54
+
+	root := container.NewBorder(topBox, nil, nil, nil, split)
+	u.window.SetContent(root)
+
+	// Attach change callbacks only after all widgets are fully constructed.
+	u.viewModeSelect.OnChanged = func(mode string) {
+		if (mode == viewModeWishlistOnSale || mode == viewModeWishlistAll) && strings.TrimSpace(u.cfg.SteamID) == "" {
+			dialog.ShowInformation("Steam連携が必要です", "ウィッシュリストを表示するには、まず「Steam連携」で SteamID またはプロフィールURL を設定してください。", u.window)
+			u.viewModeSelect.SetSelected(viewModeSales)
+			u.showAccountSettingsDialog()
+			return
+		}
+		go u.fetchCurrentView(0, false)
+	}
+	u.originSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
+	u.maxPriceSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
+	u.minReviewSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
+	u.tagSelect.OnChanged = func(_ string) {
+		if u.isWishlistMode() {
+			u.applyFiltersAndSort()
+		} else if len(u.allGames) > 0 {
+			go u.fetchCurrentView(0, false)
+		}
+	}
+	u.discountSelect.OnChanged = func(_ string) {
+		if u.isWishlistMode() {
+			u.applyFiltersAndSort()
+		} else if len(u.allGames) > 0 {
+			go u.fetchCurrentView(0, false)
+		}
+	}
+	u.sortSelect.OnChanged = func(sel string) {
+		if len(u.allGames) == 0 {
+			return
+		}
+		if !u.isWishlistMode() && strings.Contains(sel, "(Steam)") {
+			go u.fetchCurrentView(0, false)
+		} else {
+			u.applyFiltersAndSort()
+		}
+	}
+	u.countSelect.OnChanged = func(_ string) {
+		if !u.isWishlistMode() && len(u.allGames) > 0 {
+			go u.fetchCurrentView(0, false)
+		}
+	}
+	u.hideOwnedCheck.OnChanged = func(checked bool) {
+		u.cfg.HideOwned = checked
+		_ = config.Save(u.configPath, u.cfg)
+		u.applyFiltersAndSort()
+	}
+	u.wishlistOnlyCheck.OnChanged = func(_ bool) {
+		u.applyFiltersAndSort()
+	}
+	u.updatePagerControls(false)
+}
+
+func (u *AppUI) toggleTheme() {
+	nextDark := !u.isDark()
+	u.themeObj.SetDark(nextDark)
+	if nextDark {
+		u.cfg.Theme = "dark"
+	} else {
+		u.cfg.Theme = "light"
+	}
+	_ = config.Save(u.configPath, u.cfg)
+	u.fyneApp.Settings().SetTheme(u.themeObj)
+
+	cBg, cBorder := u.cardColors()
+	u.detailPriceCard.SetColors(cBg, cBorder)
+	u.detailOriginCard.SetColors(cBg, cBorder)
+	u.updateThemeButtonLabel()
+	u.gameList.Refresh()
+	u.detailDesc.Refresh()
+	u.updateDetailPanel()
+}
+
+func (u *AppUI) updateThemeButtonLabel() {
+	if u.themeToggleBtn == nil {
+		return
+	}
+	if u.isDark() {
+		u.themeToggleBtn.SetText("☀ ライト")
+	} else {
+		u.themeToggleBtn.SetText("🌙 ダーク")
+	}
+}
+
+func (u *AppUI) updateAccountButtonLabel() {
+	if u.accountBtn == nil {
+		return
+	}
+	if u.cfg.PersonaName != "" {
+		u.accountBtn.SetText(u.cfg.PersonaName)
+	} else if u.cfg.SteamID != "" {
+		u.accountBtn.SetText("連携済")
+	} else {
+		u.accountBtn.SetText("Steam連携")
+	}
+}
+
+func (u *AppUI) openExternalURL(rawURL string) {
+	if parsed, err := url.Parse(rawURL); err == nil {
+		_ = u.fyneApp.OpenURL(parsed)
+	}
+}
+
+func (u *AppUI) initialLoad() {
+	u.setBusy(true, "Steamタグ一覧を取得中...")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	tags, err := u.steamCli.FetchPopularTags(ctx)
+	cancel()
+
+	if err == nil && len(tags) > 0 {
+		options := make([]string, 0, 121)
+		options = append(options, "(すべてのタグ)")
+		tagNameMap := make(map[int]string, len(tags))
+		tagByName := make(map[string]int, len(tags))
+		tagIDMap := make(map[string]int, 120)
+
+		limit := len(tags)
+		if limit > 120 {
+			limit = 120
+		}
+		for _, t := range tags {
+			tagNameMap[t.TagID] = t.Name
+			normTag := strings.ToLower(strings.TrimSpace(t.Name))
+			if normTag != "" {
+				if _, exists := tagByName[normTag]; !exists {
+					tagByName[normTag] = t.TagID
+				}
+			}
+		}
+		for i := 0; i < limit; i++ {
+			t := tags[i]
+			label := t.Name
+			if _, exists := tagIDMap[label]; exists {
+				label = fmt.Sprintf("%s (%d)", t.Name, t.TagID)
+			}
+			options = append(options, label)
+			tagIDMap[label] = t.TagID
+		}
+
+		fyne.Do(func() {
+			u.tags = tags
+			u.tagNameByID = tagNameMap
+			u.tagIDByName = tagByName
+			u.tagIDByOption = tagIDMap
+			u.tagSelect.Options = options
+			u.tagSelect.Refresh()
+		})
+	}
+
+	if strings.TrimSpace(u.cfg.SteamID) != "" {
+		u.syncUserLibrarySilently()
+	}
+
+	u.fetchCurrentView(0, false)
+}
+
+func (u *AppUI) syncUserLibrarySilently() (ownedCnt, wlCnt int, warnMsg string) {
+	steamID := strings.TrimSpace(u.cfg.SteamID)
+	apiKey := strings.TrimSpace(u.cfg.APIKey)
+	if steamID == "" {
+		return 0, 0, ""
+	}
+
+	u.setBusy(true, "所持ゲーム・ウィッシュリストを同期中...")
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	var owned map[int]bool
+	var wl []steam.WishlistEntry
+	var errs []string
+
+	if apiKey != "" {
+		if m, err := u.steamCli.FetchOwnedGames(ctx, apiKey, steamID); err == nil {
+			owned = m
+		} else {
+			errs = append(errs, "所持ゲーム取得エラー: "+err.Error())
+		}
+	}
+	if items, err := u.steamCli.FetchWishlist(ctx, apiKey, steamID); err == nil {
+		wl = items
+	} else {
+		errs = append(errs, "ウィッシュリスト取得エラー: "+err.Error())
+	}
+
+	wlSet := make(map[int]bool, len(wl))
+	for _, it := range wl {
+		if it.AppID > 0 {
+			wlSet[it.AppID] = true
+		}
+	}
+
+	u.userMu.Lock()
+	if owned != nil {
+		u.ownedSet = owned
+	}
+	u.wishlistEntries = wl
+	u.wishlistSet = wlSet
+	u.userMu.Unlock()
+
+	fyne.Do(func() {
+		u.updateStatsLabel()
+	})
+
+	return len(owned), len(wl), strings.Join(errs, " / ")
+}
+
+// resolveSearchTags checks whether all whitespace-separated tokens in raw match known Steam Japanese tag names.
+func (u *AppUI) resolveSearchTags(raw string) ([]int, []string, bool) {
+	tokens := splitSearchTokens(raw)
+	if len(tokens) == 0 || len(u.tagIDByName) == 0 {
+		return nil, nil, false
+	}
+	ids := make([]int, 0, len(tokens))
+	names := make([]string, 0, len(tokens))
+	seen := make(map[int]bool, len(tokens))
+	for _, tok := range tokens {
+		tid, ok := u.tagIDByName[strings.ToLower(tok)]
+		if !ok || tid <= 0 {
+			return nil, nil, false
+		}
+		if !seen[tid] {
+			seen[tid] = true
+			ids = append(ids, tid)
+			if name, ok := u.tagNameByID[tid]; ok {
+				names = append(names, name)
+			} else {
+				names = append(names, tok)
+			}
+		}
+	}
+	return ids, names, len(ids) > 0
+}
+
+func splitSearchTokens(raw string) []string {
+	replaced := strings.ReplaceAll(raw, "\u3000", " ")
+	return strings.Fields(replaced)
+}
+
+func (u *AppUI) triggerSearch() {
+	u.activeSearch = strings.TrimSpace(u.searchEntry.Text)
+	if u.isWishlistMode() {
+		u.applyFiltersAndSort()
+		if u.activeSearch != "" {
+			u.statusLabel.SetText(fmt.Sprintf("ウィッシュリスト内を検索: 「%s」", u.activeSearch))
+		} else {
+			u.statusLabel.SetText("検索条件をクリアしました")
+		}
+		return
+	}
+	go u.fetchCurrentView(0, false)
+}
+
+func (u *AppUI) clearSearch() {
+	u.searchEntry.SetText("")
+	if u.activeSearch == "" {
+		return
+	}
+	u.activeSearch = ""
+	if u.isWishlistMode() {
+		u.applyFiltersAndSort()
+		u.statusLabel.SetText("検索条件をクリアしました")
+		return
+	}
+	go u.fetchCurrentView(0, false)
+}
+
+func (u *AppUI) fetchCurrentView(startOffset int, appendMode bool) {
+	var mode string
+	done := make(chan struct{})
+	fyne.Do(func() {
+		mode = u.viewModeSelect.Selected
+		close(done)
+	})
+	<-done
+
+	switch mode {
+	case viewModeWishlistOnSale:
+		u.fetchWishlistView(false)
+	case viewModeWishlistAll:
+		u.fetchWishlistView(true)
+	default:
+		u.fetchSales(startOffset, appendMode)
+	}
+}
+
+func (u *AppUI) fetchWishlistView(includeNonDiscounted bool) {
+	u.setBusy(true, "ウィッシュリストのセール情報を取得中...")
+	defer u.setBusy(false, "")
+
+	steamID := strings.TrimSpace(u.cfg.SteamID)
+	apiKey := strings.TrimSpace(u.cfg.APIKey)
+	if steamID == "" {
+		fyne.Do(func() {
+			u.statusLabel.SetText("SteamID が未設定です")
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	defer cancel()
+
+	entries, err := u.steamCli.FetchWishlist(ctx, apiKey, steamID)
+	if err != nil {
+		fyne.Do(func() {
+			u.statusLabel.SetText("ウィッシュリスト取得エラー: " + err.Error())
+			dialog.ShowError(err, u.window)
+		})
+		return
+	}
+	if apiKey != "" {
+		if owned, err := u.steamCli.FetchOwnedGames(ctx, apiKey, steamID); err == nil {
+			u.userMu.Lock()
+			u.ownedSet = owned
+			u.userMu.Unlock()
+		}
+	}
+
+	wlSet := make(map[int]bool, len(entries))
+	appIDs := make([]int, 0, len(entries))
+	for _, e := range entries {
+		if e.AppID > 0 {
+			wlSet[e.AppID] = true
+			appIDs = append(appIDs, e.AppID)
+		}
+	}
+	u.userMu.Lock()
+	u.wishlistEntries = entries
+	u.wishlistSet = wlSet
+	u.userMu.Unlock()
+
+	if len(appIDs) == 0 {
+		fyne.Do(func() {
+			u.allGames = nil
+			u.totalMatching = 0
+			u.currentOffset = 0
+			u.nextFetchOffset = 0
+			u.selectedIdx = -1
+			u.applyFiltersAndSort()
+			u.updatePagerControls(false)
+			u.statusLabel.SetText("ウィッシュリストが空、または非公開設定です")
+		})
+		return
+	}
+
+	u.setBusy(true, fmt.Sprintf("ウィッシュリスト %d件の詳細・価格を一括取得中...", len(appIDs)))
+	items, err := u.steamCli.FetchStoreItems(ctx, appIDs, apiKey, includeNonDiscounted)
+	if err != nil {
+		fyne.Do(func() {
+			u.statusLabel.SetText("詳細取得エラー: " + err.Error())
+			dialog.ShowError(err, u.window)
+		})
+		return
+	}
+
+	classified := make([]classifiedGame, 0, len(items))
+	for _, g := range items {
+		res := u.classifier.Classify(g.AppID, g.Developers, g.Publishers)
+		classified = append(classified, classifiedGame{
+			Game:   g,
+			Origin: res,
+		})
+	}
+
+	fyne.Do(func() {
+		u.allGames = classified
+		u.totalMatching = len(entries)
+		u.currentOffset = 0
+		u.nextFetchOffset = len(entries)
+		u.selectedIdx = -1
+		u.applyFiltersAndSort()
+		u.gameList.ScrollToTop()
+		u.updatePagerControls(false)
+		u.statusLabel.SetText(fmt.Sprintf("ウィッシュリスト更新完了 (%s)", time.Now().Format("15:04:05")))
+	})
+}
+
+func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
+	if startOffset < 0 {
+		startOffset = 0
+	}
+	u.setBusy(true, fmt.Sprintf("Steamセール一覧を取得中 (開始位置: %d)...", startOffset+1))
+	defer u.setBusy(false, "")
+
+	var opts steam.QueryOptions
+	var fetchCount int
+	var matchedTagNames []string
+
+	done := make(chan struct{})
+	fyne.Do(func() {
+		opts = steam.QueryOptions{
+			Start:              startOffset,
+			Sort:               u.selectedSteamSort(),
+			MinDiscountPercent: u.selectedMinDiscount(),
+			APIKey:             u.cfg.APIKey,
+		}
+		tagSet := make(map[int]bool)
+		if tid, ok := u.tagIDByOption[u.tagSelect.Selected]; ok && tid > 0 {
+			opts.TagIDs = append(opts.TagIDs, tid)
+			tagSet[tid] = true
+		}
+		if u.activeSearch != "" {
+			if searchTagIDs, names, isTagSearch := u.resolveSearchTags(u.activeSearch); isTagSearch {
+				matchedTagNames = names
+				for _, tid := range searchTagIDs {
+					if !tagSet[tid] {
+						tagSet[tid] = true
+						opts.TagIDs = append(opts.TagIDs, tid)
+					}
+				}
+			} else {
+				opts.SearchTerm = u.activeSearch
+			}
+		}
+		fetchCount = u.selectedFetchCount()
+		close(done)
+	})
+	<-done
+
+	if len(matchedTagNames) > 0 {
+		u.setBusy(true, fmt.Sprintf("タグ検索中: 「%s」 (開始位置: %d)...", strings.Join(matchedTagNames, " + "), startOffset+1))
+	} else if opts.SearchTerm != "" {
+		u.setBusy(true, fmt.Sprintf("キーワード検索中: 「%s」 (開始位置: %d)...", opts.SearchTerm, startOffset+1))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pageSize := 100
+	if opts.SearchTerm != "" {
+		pageSize = 50
+	}
+	collected := make([]steam.GameItem, 0, fetchCount)
+	seen := make(map[int]bool, fetchCount)
+	totalMatching := 0
+	endOffset := startOffset
+
+	for fetchedRaw := 0; fetchedRaw < fetchCount; {
+		need := fetchCount - fetchedRaw
+		if need > pageSize {
+			need = pageSize
+		}
+		opts.Start = startOffset + fetchedRaw
+		opts.Count = need
+
+		res, err := u.steamCli.QueryDiscountedGames(ctx, opts)
+		if err != nil {
+			fyne.Do(func() {
+				u.statusLabel.SetText("取得エラー: " + err.Error())
+				dialog.ShowError(err, u.window)
+			})
+			return
+		}
+		totalMatching = res.TotalMatching
+		fetchedRaw += need
+		endOffset = startOffset + fetchedRaw
+
+		for _, it := range res.Items {
+			if !seen[it.AppID] {
+				seen[it.AppID] = true
+				collected = append(collected, it)
+			}
+		}
+		if len(res.Items) == 0 || endOffset >= totalMatching {
+			if endOffset > totalMatching {
+				endOffset = totalMatching
+			}
+			break
+		}
+	}
+
+	classified := make([]classifiedGame, 0, len(collected))
+	for _, g := range collected {
+		res := u.classifier.Classify(g.AppID, g.Developers, g.Publishers)
+		classified = append(classified, classifiedGame{
+			Game:   g,
+			Origin: res,
+		})
+	}
+
+	fyne.Do(func() {
+		if appendMode {
+			existing := make(map[int]bool, len(u.allGames))
+			for _, cg := range u.allGames {
+				existing[cg.Game.AppID] = true
+			}
+			for _, cg := range classified {
+				if !existing[cg.Game.AppID] {
+					existing[cg.Game.AppID] = true
+					u.allGames = append(u.allGames, cg)
+				}
+			}
+			u.nextFetchOffset = endOffset
+		} else {
+			u.allGames = classified
+			u.currentOffset = startOffset
+			u.nextFetchOffset = endOffset
+			u.selectedIdx = -1
+		}
+		u.totalMatching = totalMatching
+		u.applyFiltersAndSort()
+		if !appendMode {
+			u.gameList.ScrollToTop()
+		}
+		u.updatePagerControls(false)
+		if len(matchedTagNames) > 0 {
+			u.statusLabel.SetText(fmt.Sprintf("タグ検索「%s」完了 (%s)", strings.Join(matchedTagNames, " + "), time.Now().Format("15:04:05")))
+		} else if opts.SearchTerm != "" {
+			u.statusLabel.SetText(fmt.Sprintf("キーワード検索「%s」完了 (%s)", opts.SearchTerm, time.Now().Format("15:04:05")))
+		} else {
+			u.statusLabel.SetText(fmt.Sprintf("更新完了 (%s)", time.Now().Format("15:04:05")))
+		}
+	})
+}
+
+func (u *AppUI) syncWikidata() {
+	u.setBusy(true, "Wikidata SPARQL から日本/海外デベロッパー辞書を取得中...")
+	defer u.setBusy(false, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	wd, err := jpdev.SyncWikidata(ctx)
+	if err != nil {
+		fyne.Do(func() {
+			u.statusLabel.SetText("Wikidata同期エラー: " + err.Error())
+			dialog.ShowError(err, u.window)
+		})
+		return
+	}
+	if err := u.classifier.SetWikidata(wd); err != nil {
+		fyne.Do(func() {
+			dialog.ShowError(err, u.window)
+		})
+		return
+	}
+
+	fyne.Do(func() {
+		u.reclassifyAll()
+		u.statusLabel.SetText(fmt.Sprintf("Wikidata同期完了 (日本App:%d / 日本開発:%d / 海外開発:%d)",
+			len(wd.JPAppIDs), len(wd.JPDevNames), len(wd.ForeignDevNames)))
+	})
+}
+
+func (u *AppUI) reclassifyAll() {
+	for i := range u.allGames {
+		g := u.allGames[i].Game
+		u.allGames[i].Origin = u.classifier.Classify(g.AppID, g.Developers, g.Publishers)
+	}
+	u.applyFiltersAndSort()
+	u.updateDetailPanel()
+}
+
+func (u *AppUI) selectedMaxPriceYen() int64 {
+	if u.maxPriceSelect == nil {
+		return 0
+	}
+	switch u.maxPriceSelect.Selected {
+	case "¥500以下":
+		return 500
+	case "¥1,000以下":
+		return 1000
+	case "¥2,000以下":
+		return 2000
+	case "¥3,000以下":
+		return 3000
+	case "¥5,000以下":
+		return 5000
+	default:
+		return 0
+	}
+}
+
+func (u *AppUI) selectedMinReviewPct() int {
+	if u.minReviewSelect == nil {
+		return 0
+	}
+	switch u.minReviewSelect.Selected {
+	case "好評以上(70%+)":
+		return 70
+	case "非常に好評(80%+)":
+		return 80
+	case "圧倒的(95%+)":
+		return 95
+	default:
+		return 0
+	}
+}
+
+func (u *AppUI) applyFiltersAndSort() {
+	if u.originSelect == nil || u.searchEntry == nil || u.sortSelect == nil || u.gameList == nil {
+		return
+	}
+	originFilter := u.originSelect.Selected
+	searchTokens := splitSearchTokens(strings.ToLower(strings.TrimSpace(u.activeSearch)))
+	sortMode := u.sortSelect.Selected
+	hideOwned := u.hideOwnedCheck != nil && u.hideOwnedCheck.Checked
+	wlOnly := u.wishlistOnlyCheck != nil && u.wishlistOnlyCheck.Checked
+	wlMode := u.isWishlistMode()
+	minDisc := u.selectedMinDiscount()
+	maxPriceYen := u.selectedMaxPriceYen()
+	minReviewPct := u.selectedMinReviewPct()
+
+	selectedTagID := 0
+	if u.tagSelect != nil {
+		selectedTagID = u.tagIDByOption[u.tagSelect.Selected]
+	}
+
+	out := make([]classifiedGame, 0, len(u.allGames))
+	for _, cg := range u.allGames {
+		switch originFilter {
+		case "日本開発のみ":
+			if cg.Origin.Origin != jpdev.OriginJP {
+				continue
+			}
+		case "海外開発のみ":
+			if cg.Origin.Origin != jpdev.OriginForeign {
+				continue
+			}
+		case "未判定のみ":
+			if cg.Origin.Origin != jpdev.OriginUnknown {
+				continue
+			}
+		case "日本＋未判定":
+			if cg.Origin.Origin == jpdev.OriginForeign {
+				continue
+			}
+		}
+
+		if hideOwned && u.isOwned(cg.Game.AppID) {
+			continue
+		}
+		if wlOnly && !u.isWishlisted(cg.Game.AppID) {
+			continue
+		}
+
+		if maxPriceYen > 0 {
+			// Steam stores JPY in cents (1 yen = 100 cents). Exclude unpriced items when filtering by budget.
+			if cg.Game.FinalPriceCents <= 0 || cg.Game.FinalPriceCents > maxPriceYen*100 {
+				continue
+			}
+		}
+
+		if minReviewPct > 0 {
+			if cg.Game.ReviewCount == 0 || cg.Game.ReviewPercent < minReviewPct {
+				continue
+			}
+		}
+
+		if wlMode {
+			if u.viewModeSelect.Selected == viewModeWishlistOnSale && cg.Game.DiscountPercent < minDisc {
+				continue
+			}
+			if selectedTagID > 0 && !containsInt(cg.Game.TagIDs, selectedTagID) {
+				continue
+			}
+		}
+
+		if wlMode && len(searchTokens) > 0 {
+			var tagNames []string
+			for _, tid := range cg.Game.TagIDs {
+				if name, ok := u.tagNameByID[tid]; ok {
+					tagNames = append(tagNames, name)
+				}
+			}
+			haystack := strings.ToLower(
+				cg.Game.Name + " " +
+					strings.Join(cg.Game.Developers, " ") + " " +
+					strings.Join(cg.Game.Publishers, " ") + " " +
+					strings.Join(tagNames, " "),
+			)
+			matchedAll := true
+			for _, tok := range searchTokens {
+				if !strings.Contains(haystack, tok) {
+					matchedAll = false
+					break
+				}
+			}
+			if !matchedAll {
+				continue
+			}
+		}
+		out = append(out, cg)
+	}
+
+	switch sortMode {
+	case "ウィッシュリスト優先":
+		sort.SliceStable(out, func(i, j int) bool {
+			wi := u.isWishlisted(out[i].Game.AppID)
+			wj := u.isWishlisted(out[j].Game.AppID)
+			if wi != wj {
+				return wi
+			}
+			return out[i].Game.DiscountPercent > out[j].Game.DiscountPercent
+		})
+	case "値引き率が高い順":
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Game.DiscountPercent != out[j].Game.DiscountPercent {
+				return out[i].Game.DiscountPercent > out[j].Game.DiscountPercent
+			}
+			return out[i].Game.FinalPriceCents < out[j].Game.FinalPriceCents
+		})
+	case "価格が安い順":
+		sort.SliceStable(out, func(i, j int) bool {
+			pi, pj := out[i].Game.FinalPriceCents, out[j].Game.FinalPriceCents
+			if pi == 0 && pj != 0 {
+				return false
+			}
+			if pj == 0 && pi != 0 {
+				return true
+			}
+			return pi < pj
+		})
+	case "レビュー評価順":
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Game.ReviewPercent != out[j].Game.ReviewPercent {
+				return out[i].Game.ReviewPercent > out[j].Game.ReviewPercent
+			}
+			return out[i].Game.ReviewCount > out[j].Game.ReviewCount
+		})
+	default:
+		if wlMode {
+			sort.SliceStable(out, func(i, j int) bool {
+				if out[i].Game.DiscountPercent != out[j].Game.DiscountPercent {
+					return out[i].Game.DiscountPercent > out[j].Game.DiscountPercent
+				}
+				return out[i].Game.Name < out[j].Game.Name
+			})
+		}
+	}
+
+	u.filteredGames = out
+	u.gameList.UnselectAll()
+	u.gameList.Refresh()
+	u.updateStatsLabel()
+}
+
+func (u *AppUI) updateStatsLabel() {
+	jpCnt, foreignCnt, unknownCnt := 0, 0, 0
+	for _, cg := range u.allGames {
+		switch cg.Origin.Origin {
+		case jpdev.OriginJP:
+			jpCnt++
+		case jpdev.OriginForeign:
+			foreignCnt++
+		default:
+			unknownCnt++
+		}
+	}
+
+	u.userMu.RLock()
+	ownedCnt := len(u.ownedSet)
+	wlCnt := len(u.wishlistSet)
+	u.userMu.RUnlock()
+
+	userStr := "Steam未連携"
+	if u.cfg.SteamID != "" {
+		userStr = fmt.Sprintf("所持:%d / ★WL:%d", ownedCnt, wlCnt)
+	}
+
+	wdJPApps, _, _, wdLoaded := u.classifier.WikidataStats()
+	wdStr := "WD:未同期"
+	if wdLoaded {
+		wdStr = fmt.Sprintf("WD:済(%d)", wdJPApps)
+	}
+
+	totalLabel := fmt.Sprintf("全%s件", formatCommaInt(u.totalMatching))
+	if u.isWishlistMode() {
+		totalLabel = fmt.Sprintf("WL総数%d件", u.totalMatching)
+	}
+
+	u.statsLabel.SetText(fmt.Sprintf(
+		"表示 %d / 取得 %d件 (%s)  |  日本:%d 海外:%d 未判定:%d  |  %s  |  %s",
+		len(u.filteredGames), len(u.allGames), totalLabel,
+		jpCnt, foreignCnt, unknownCnt, userStr, wdStr,
+	))
+}
+
+func (u *AppUI) currentSelected() (classifiedGame, bool) {
+	if u.selectedIdx < 0 || u.selectedIdx >= len(u.filteredGames) {
+		return classifiedGame{}, false
+	}
+	return u.filteredGames[u.selectedIdx], true
+}
+
+func (u *AppUI) selectDetailMedia(idx int) {
+	if idx < 0 || idx >= len(u.detailMedia) {
+		return
+	}
+	u.detailMediaIdx = idx
+	m := u.detailMedia[idx]
+	u.detailPreview.SetImage(u.getOrLoadImage(m.ThumbURL))
+	u.detailPreview.SetMode(true, m.IsVideo, m.Movie.Name)
+	for i, th := range u.detailThumbs {
+		th.SetActive(i == idx)
+	}
+}
+
+func (u *AppUI) setDetailMediaItems(items []detailMediaItem) {
+	u.detailMedia = items
+	u.detailMediaIdx = 0
+	u.detailThumbs = nil
+
+	if len(items) == 0 {
+		u.detailPreview.SetImage(u.placeholder)
+		u.detailPreview.SetMode(false, false, "")
+		u.detailThumbsBox.Objects = nil
+		u.detailThumbsBox.Hide()
+		return
+	}
+
+	u.detailPreview.SetImage(u.getOrLoadImage(items[0].ThumbURL))
+	u.detailPreview.SetMode(true, items[0].IsVideo, items[0].Movie.Name)
+
+	if len(items) > 1 {
+		objs := make([]fyne.CanvasObject, 0, len(items))
+		for i, m := range items {
+			idx := i
+			th := newTappableThumb(u.getOrLoadImage(m.ThumbURL), fyne.NewSize(96, 54), m.IsVideo, func() {
+				u.selectDetailMedia(idx)
+			})
+			th.SetActive(i == 0)
+			u.detailThumbs = append(u.detailThumbs, th)
+			objs = append(objs, th)
+		}
+		u.detailThumbsBox.Objects = objs
+		u.detailThumbsBox.Show()
+		u.detailThumbsBox.Refresh()
+	} else {
+		u.detailThumbsBox.Objects = nil
+		u.detailThumbsBox.Hide()
+	}
+}
+
+func (u *AppUI) onPreviewTapped() {
+	if u.detailMediaIdx < 0 || u.detailMediaIdx >= len(u.detailMedia) {
+		return
+	}
+	cg, ok := u.currentSelected()
+	if !ok {
+		return
+	}
+	m := u.detailMedia[u.detailMediaIdx]
+	if m.IsVideo {
+		u.playTrailer(m.Movie, cg.Game.Name, cg.Game.StoreURL)
+		return
+	}
+	u.openMediaLightbox(u.detailMediaIdx, cg.Game)
+}
+
+func (u *AppUI) playTrailer(movie steam.MovieItem, gameName, storeURL string) {
+	usedAppWin, playerURL, err := steam.OpenTrailerWindow(movie, gameName, storeURL)
+	if err != nil {
+		dialog.ShowError(err, u.window)
+		return
+	}
+	if !usedAppWin {
+		u.openExternalURL(playerURL)
+		u.statusLabel.SetText("トレーラーをブラウザで再生中: " + movie.Name)
+		return
+	}
+	u.statusLabel.SetText("トレーラーを専用ウィンドウで再生中: " + movie.Name)
+}
+
+func (u *AppUI) openMediaLightbox(startIdx int, g steam.GameItem) {
+	if len(u.detailMedia) == 0 {
+		return
+	}
+	curIdx := startIdx
+
+	img := canvas.NewImageFromImage(u.placeholder)
+	img.FillMode = canvas.ImageFillContain
+
+	winSz := u.window.Canvas().Size()
+	dlgW := winSz.Width * 0.90
+	dlgH := winSz.Height * 0.88
+	if dlgW < 760 {
+		dlgW = 760
+	}
+	if dlgH < 520 {
+		dlgH = 520
+	}
+	img.SetMinSize(fyne.NewSize(dlgW-60, dlgH-140))
+
+	captionLbl := widget.NewLabel("")
+	captionLbl.Alignment = fyne.TextAlignCenter
+	captionLbl.TextStyle = fyne.TextStyle{Bold: true}
+
+	playBtn := widget.NewButton("▶ この動画を再生", func() {
+		if curIdx >= 0 && curIdx < len(u.detailMedia) && u.detailMedia[curIdx].IsVideo {
+			u.playTrailer(u.detailMedia[curIdx].Movie, g.Name, g.StoreURL)
+		}
+	})
+	playBtn.Importance = widget.HighImportance
+	playBtn.Hide()
+
+	var updateLightbox func()
+	prevBtn := widget.NewButton("‹ 前へ", func() {
+		if curIdx > 0 {
+			curIdx--
+			updateLightbox()
+		}
+	})
+	nextBtn := widget.NewButton("次へ ›", func() {
+		if curIdx < len(u.detailMedia)-1 {
+			curIdx++
+			updateLightbox()
+		}
+	})
+
+	updateLightbox = func() {
+		m := u.detailMedia[curIdx]
+		targetURL := m.FullURL
+		if targetURL == "" {
+			targetURL = m.ThumbURL
+		}
+		u.lightboxImg = img
+		u.lightboxURL = targetURL
+
+		// Show cached full-res immediately, or show thumbnail while full-res downloads.
+		u.imgMu.RLock()
+		fullIm, hasFull := u.imgCache[targetURL]
+		u.imgMu.RUnlock()
+		if hasFull {
+			img.Image = fullIm
+		} else {
+			img.Image = u.getOrLoadImage(m.ThumbURL)
+			_ = u.getOrLoadImage(targetURL)
+		}
+		img.Refresh()
+
+		if m.IsVideo {
+			captionLbl.SetText(fmt.Sprintf("動画 (%d / %d): %s", curIdx+1, len(u.detailMedia), m.Movie.Name))
+			playBtn.Show()
+		} else {
+			captionLbl.SetText(fmt.Sprintf("画像 (%d / %d) — %s", curIdx+1, len(u.detailMedia), g.Name))
+			playBtn.Hide()
+		}
+
+		if curIdx > 0 {
+			prevBtn.Enable()
+		} else {
+			prevBtn.Disable()
+		}
+		if curIdx < len(u.detailMedia)-1 {
+			nextBtn.Enable()
+		} else {
+			nextBtn.Disable()
+		}
+	}
+
+	updateLightbox()
+
+	navBar := container.NewBorder(
+		nil, nil,
+		prevBtn,
+		container.NewHBox(playBtn, nextBtn),
+		captionLbl,
+	)
+	content := container.NewBorder(nil, navBar, nil, nil, img)
+
+	d := dialog.NewCustom(g.Name, "閉じる", content, u.window)
+	d.SetOnClosed(func() {
+		u.lightboxImg = nil
+		u.lightboxURL = ""
+	})
+	d.Resize(fyne.NewSize(dlgW, dlgH))
+	d.Show()
+}
+
+func (u *AppUI) loadFullAppDetails(appID int, headerURL string, fallbackShots []string, fallbackShort string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	details, err := u.steamCli.FetchAppDetails(ctx, appID)
+	fyne.Do(func() {
+		// Ignore stale responses if the user already selected another game.
+		if u.detailAppIDShown != appID {
+			return
+		}
+		if err != nil || details == nil {
+			u.detailDescStatus.SetText("")
+			if fallbackShort != "" {
+				u.detailDesc.SetPlainText(fallbackShort)
+			}
+			return
+		}
+
+		u.detailDescStatus.SetText("")
+		if len(details.AboutBlocks) > 0 {
+			u.detailDesc.SetBlocks(details.AboutBlocks)
+		} else if fallbackShort != "" {
+			u.detailDesc.SetPlainText(fallbackShort)
+		}
+
+		// Rebuild media strip with header + up to 3 trailers + up to 10 high-res screenshots.
+		media := make([]detailMediaItem, 0, 14)
+		if headerURL != "" {
+			media = append(media, detailMediaItem{
+				ThumbURL: headerURL,
+				FullURL:  headerURL,
+			})
+		}
+		maxMovies := len(details.Movies)
+		if maxMovies > 3 {
+			maxMovies = 3
+		}
+		for i := 0; i < maxMovies; i++ {
+			mv := details.Movies[i]
+			thumb := mv.ThumbnailURL
+			if thumb == "" {
+				thumb = headerURL
+			}
+			media = append(media, detailMediaItem{
+				ThumbURL: thumb,
+				FullURL:  thumb,
+				IsVideo:  true,
+				Movie:    mv,
+			})
+		}
+		maxShots := len(details.Screenshots)
+		if maxShots > 10 {
+			maxShots = 10
+		}
+		for i := 0; i < maxShots; i++ {
+			ss := details.Screenshots[i]
+			media = append(media, detailMediaItem{
+				ThumbURL: ss.ThumbURL,
+				FullURL:  ss.FullURL,
+			})
+		}
+		if len(media) == 0 {
+			for _, s := range fallbackShots {
+				media = append(media, detailMediaItem{ThumbURL: s, FullURL: s})
+			}
+		}
+		u.setDetailMediaItems(media)
+	})
+}
+
+func (u *AppUI) updateDetailPanel() {
+	cg, ok := u.currentSelected()
+	if !ok {
+		u.detailAppIDShown = 0
+		u.detailTitleSeg.Text = "左の一覧からゲームを選択してください"
+		u.detailTitleRT.Refresh()
+		u.detailMetaRow.SetText("")
+		u.detailUserFlags.SetText("")
+		u.detailDeckBadge.root.Hide()
+		u.setDetailMediaItems(nil)
+		u.detailPriceCard.root.Hide()
+		u.detailOriginCard.root.Hide()
+		u.detailReviews.Text = ""
+		u.detailReviews.Refresh()
+		u.detailTagChips.Objects = nil
+		u.detailTagChips.Refresh()
+		u.detailDescStatus.SetText("")
+		u.detailDesc.SetBlocks(nil)
+		u.openStoreBtn.Disable()
+		u.openClientBtn.Disable()
+		u.openSteamDBBtn.Disable()
+		u.copyURLBtn.Disable()
+		u.markJPBtn.Disable()
+		u.markForeignBtn.Disable()
+		u.clearMarkBtn.Disable()
+		return
+	}
+
+	g := cg.Game
+	u.detailAppIDShown = g.AppID
+
+	// Immediately populate preview & thumbnails from already-loaded query data.
+	initMedia := make([]detailMediaItem, 0, 1+len(g.Screenshots))
+	if g.HeaderURL != "" {
+		initMedia = append(initMedia, detailMediaItem{ThumbURL: g.HeaderURL, FullURL: g.HeaderURL})
+	}
+	for _, sURL := range g.Screenshots {
+		full := strings.Replace(sURL, ".600x338.jpg", ".1920x1080.jpg", 1)
+		initMedia = append(initMedia, detailMediaItem{ThumbURL: sURL, FullURL: full})
+	}
+	u.setDetailMediaItems(initMedia)
+
+	u.detailTitleSeg.Text = g.Name
+	u.detailTitleRT.Refresh()
+
+	// Metadata line: AppID + Release Date + OS support
+	var metaParts []string
+	metaParts = append(metaParts, fmt.Sprintf("AppID: %d", g.AppID))
+	if g.ReleaseDateUnix > 0 {
+		metaParts = append(metaParts, "発売: "+time.Unix(g.ReleaseDateUnix, 0).Local().Format("2006-01-02"))
+	}
+	var osList []string
+	if g.WinSupport {
+		osList = append(osList, "Win")
+	}
+	if g.MacSupport {
+		osList = append(osList, "Mac")
+	}
+	if g.LinuxSupport {
+		osList = append(osList, "Linux")
+	}
+	if len(osList) > 0 {
+		metaParts = append(metaParts, "対応OS: "+strings.Join(osList, "/"))
+	}
+	u.detailMetaRow.SetText(strings.Join(metaParts, "   |   "))
+
+	// Steam Deck compatibility badge
+	switch g.SteamDeckCompat {
+	case 3:
+		u.detailDeckBadge.Set("Deck 確認済み", deckVerifiedBg, badgeWhiteFg)
+		u.detailDeckBadge.root.Show()
+	case 2:
+		u.detailDeckBadge.Set("Deck プレイ可能", deckPlayableBg, badgeWhiteFg)
+		u.detailDeckBadge.root.Show()
+	default:
+		u.detailDeckBadge.root.Hide()
+	}
+
+	var flags []string
+	if u.isWishlisted(g.AppID) {
+		flags = append(flags, "★ ウィッシュリスト")
+	}
+	if u.isOwned(g.AppID) {
+		flags = append(flags, "✔ 所持済み")
+	}
+	u.detailUserFlags.SetText(strings.Join(flags, "   "))
+
+	// Price card
+	muted := u.mutedTextColor()
+	if g.DiscountPercent > 0 {
+		u.detailDiscount.Set(fmt.Sprintf("-%d%%", g.DiscountPercent), steamDiscountBg, steamDiscountFg)
+		u.detailOrigPrice.Set(g.FormattedOriginal, muted)
+		u.detailArrow.Text = "→"
+		u.detailArrow.Color = muted
+		u.detailArrow.Refresh()
+		u.detailFinalPrice.Text = g.FormattedFinal
+		u.detailFinalPrice.Color = u.salePriceColor()
+		u.detailFinalPrice.Refresh()
+	} else {
+		if g.FormattedFinal != "" {
+			u.detailDiscount.Set("定価", normalPriceBg, badgeWhiteFg)
+			u.detailFinalPrice.Text = g.FormattedFinal
+		} else {
+			u.detailDiscount.Set("未発売/無料", normalPriceBg, badgeWhiteFg)
+			u.detailFinalPrice.Text = "-"
+		}
+		u.detailOrigPrice.Set("", muted)
+		u.detailArrow.Text = ""
+		u.detailArrow.Refresh()
+		u.detailFinalPrice.Color = muted
+		u.detailFinalPrice.Refresh()
+	}
+
+	if g.DiscountEndUnix > 0 {
+		endTime := time.Unix(g.DiscountEndUnix, 0).Local()
+		rem := time.Until(endTime)
+		if rem > 0 {
+			days := int(rem.Hours()) / 24
+			hours := int(rem.Hours()) % 24
+			if days > 0 {
+				u.detailSaleEnd.SetText(fmt.Sprintf("セール終了まで: あと %d日 %d時間 (%s まで)", days, hours, endTime.Format("01/02 15:04")))
+			} else {
+				mins := int(rem.Minutes()) % 60
+				u.detailSaleEnd.SetText(fmt.Sprintf("セール終了まで: あと %d時間 %d分 (%s まで)", hours, mins, endTime.Format("01/02 15:04")))
+			}
+		} else {
+			u.detailSaleEnd.SetText(fmt.Sprintf("セール終了予定: %s", endTime.Format("2006-01-02 15:04")))
+		}
+	} else {
+		u.detailSaleEnd.SetText("")
+	}
+	u.detailPriceCard.root.Show()
+
+	// Color-coded reviews
+	if g.ReviewCount > 0 {
+		u.detailReviews.Text = fmt.Sprintf("レビュー: %s  (%d%% 好評 / %s件)",
+			g.ReviewScoreLabel, g.ReviewPercent, formatCommaInt(g.ReviewCount))
+		u.detailReviews.Color = u.reviewColor(g.ReviewPercent)
+	} else {
+		u.detailReviews.Text = "レビュー: データなし"
+		u.detailReviews.Color = muted
+	}
+	u.detailReviews.Refresh()
+
+	// Classification card
+	originHeader := fmt.Sprintf("判定結果: 【%s】", cg.Origin.Origin.LabelJP())
+	if cg.Origin.Source != "" {
+		originHeader += fmt.Sprintf("  (出典: %s)", cg.Origin.Source)
+	}
+	originText := originHeader + "\n根拠: " + cg.Origin.Reason
+	if len(cg.Origin.Trace) > 0 {
+		originText += "\n判定ログ:"
+		for _, line := range cg.Origin.Trace {
+			originText += "\n  ・" + line
+		}
+	}
+	u.detailOrigin.SetText(originText)
+	u.detailDev.SetText("開発元 (Developers): " + joinOrDash(g.Developers))
+	u.detailPub.SetText("販売元 (Publishers): " + joinOrDash(g.Publishers))
+	u.detailOriginCard.root.Show()
+
+	// Clickable tag chips (clicking a tag searches Steam by that tag!)
+	chipObjs := make([]fyne.CanvasObject, 0, len(g.TagIDs))
+	maxChips := len(g.TagIDs)
+	if maxChips > 12 {
+		maxChips = 12
+	}
+	for i := 0; i < maxChips; i++ {
+		tid := g.TagIDs[i]
+		tName, exists := u.tagNameByID[tid]
+		if !exists {
+			tName = strconv.Itoa(tid)
+		}
+		tagLabel := tName
+		btn := widget.NewButton(tagLabel, func() {
+			u.searchEntry.SetText(tagLabel)
+			u.triggerSearch()
+		})
+		chipObjs = append(chipObjs, btn)
+	}
+	u.detailTagChips.Objects = chipObjs
+	u.detailTagChips.Refresh()
+
+	u.detailDesc.SetPlainText(g.ShortDescription)
+	u.detailDescStatus.SetText("Steam ページ全文・動画を取得中...")
+	go u.loadFullAppDetails(g.AppID, g.HeaderURL, g.Screenshots, g.ShortDescription)
+
+	u.openStoreBtn.Enable()
+	u.openClientBtn.Enable()
+	u.openSteamDBBtn.Enable()
+	u.copyURLBtn.Enable()
+	if len(g.Developers) > 0 {
+		u.markJPBtn.Enable()
+		u.markForeignBtn.Enable()
+		u.clearMarkBtn.Enable()
+	} else {
+		u.markJPBtn.Disable()
+		u.markForeignBtn.Disable()
+		u.clearMarkBtn.Disable()
+	}
+}
+
+func (u *AppUI) applyManualOverride(origin jpdev.Origin) {
+	cg, ok := u.currentSelected()
+	if !ok || len(cg.Game.Developers) == 0 {
+		return
+	}
+	primaryDev := cg.Game.Developers[0]
+	if err := u.classifier.SetOverride(primaryDev, origin); err != nil {
+		dialog.ShowError(err, u.window)
+		return
+	}
+	u.reclassifyAll()
+	u.statusLabel.SetText(fmt.Sprintf("「%s」を %s に登録しました", primaryDev, origin.LabelJP()))
+}
+
+func (u *AppUI) showAccountSettingsDialog() {
+	apiEntry := widget.NewPasswordEntry()
+	apiEntry.SetPlaceHolder("Steam Web API キー (32桁の英数字)")
+	apiEntry.SetText(u.cfg.APIKey)
+
+	steamEntry := newIMEEntry(u.window)
+	steamEntry.SetPlaceHolder("SteamID64 (17桁) または https://steamcommunity.com/id/...")
+	if u.cfg.SteamInput != "" {
+		steamEntry.SetText(u.cfg.SteamInput)
+	} else {
+		steamEntry.SetText(u.cfg.SteamID)
+	}
+
+	hint := widget.NewLabel("※ 設定は data/config.json に自動保存されます。\n※ 所持ゲーム・ウィッシュリストを取得するには、Steamのプライバシー設定で「ゲームの詳細」を「公開」にしておく必要があります。")
+	hint.Wrapping = fyne.TextWrapBreak
+
+	items := []*widget.FormItem{
+		widget.NewFormItem("Steam Web API Key", apiEntry),
+		widget.NewFormItem("SteamID / URL", steamEntry),
+		widget.NewFormItem("", hint),
+	}
+
+	d := dialog.NewForm("Steam 連携設定 (APIキー・所持ゲーム・ウィッシュリスト)", "保存して接続テスト", "キャンセル", items, func(confirmed bool) {
+		if !confirmed {
+			return
+		}
+		rawKey := strings.TrimSpace(apiEntry.Text)
+		rawSteam := strings.TrimSpace(steamEntry.Text)
+		go u.saveAndVerifyAccount(rawKey, rawSteam)
+	}, u.window)
+	d.Resize(fyne.NewSize(560, 290))
+	d.Show()
+}
+
+func (u *AppUI) saveAndVerifyAccount(rawKey, rawSteam string) {
+	u.setBusy(true, "Steam APIキー・プロフィールを検証中...")
+	defer u.setBusy(false, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if rawKey == "" && rawSteam == "" {
+		u.cfg.APIKey = ""
+		u.cfg.SteamID = ""
+		u.cfg.SteamInput = ""
+		u.cfg.PersonaName = ""
+		_ = config.Save(u.configPath, u.cfg)
+
+		u.userMu.Lock()
+		u.ownedSet = make(map[int]bool)
+		u.wishlistSet = make(map[int]bool)
+		u.wishlistEntries = nil
+		u.userMu.Unlock()
+
+		fyne.Do(func() {
+			u.updateAccountButtonLabel()
+			u.applyFiltersAndSort()
+			u.updateDetailPanel()
+			u.statusLabel.SetText("Steam連携設定をクリアしました")
+		})
+		return
+	}
+
+	var resolvedID string
+	var personaName string
+	var isPublic = true
+
+	if rawSteam != "" {
+		id, err := u.steamCli.ResolveSteamID(ctx, rawKey, rawSteam)
+		if err != nil {
+			fyne.Do(func() {
+				u.statusLabel.SetText("SteamID解決エラー")
+				dialog.ShowError(err, u.window)
+			})
+			return
+		}
+		resolvedID = id
+	}
+
+	if rawKey != "" && resolvedID != "" {
+		prof, err := u.steamCli.VerifyUser(ctx, rawKey, resolvedID)
+		if err != nil {
+			fyne.Do(func() {
+				u.statusLabel.SetText("APIキー検証エラー")
+				dialog.ShowError(err, u.window)
+			})
+			return
+		}
+		personaName = prof.PersonaName
+		isPublic = prof.CommunityVisibilityState == 3
+	}
+
+	u.cfg.APIKey = rawKey
+	u.cfg.SteamID = resolvedID
+	u.cfg.SteamInput = rawSteam
+	u.cfg.PersonaName = personaName
+
+	if err := config.Save(u.configPath, u.cfg); err != nil {
+		fyne.Do(func() {
+			dialog.ShowError(fmt.Errorf("設定ファイル保存エラー: %w", err), u.window)
+		})
+		return
+	}
+
+	ownedCnt, wlCnt, warnMsg := u.syncUserLibrarySilently()
+
+	fyne.Do(func() {
+		u.updateAccountButtonLabel()
+		u.applyFiltersAndSort()
+		u.updateDetailPanel()
+
+		summary := "設定を data/config.json に保存しました。\n"
+		if personaName != "" {
+			summary += fmt.Sprintf("認証OK: %s (SteamID: %s)\n", personaName, resolvedID)
+		} else if resolvedID != "" {
+			summary += fmt.Sprintf("SteamID: %s\n", resolvedID)
+		}
+		if resolvedID != "" {
+			summary += fmt.Sprintf("所持ゲーム: %d件 / ウィッシュリスト: %d件\n", ownedCnt, wlCnt)
+			if !isPublic || (ownedCnt == 0 && wlCnt == 0) {
+				summary += "\n※ 所持ゲームやウィッシュリストが0件の場合、Steamのプライバシー設定で「ゲームの詳細」が公開になっているかご確認ください。"
+			}
+		} else {
+			summary += "APIキーのみ保存しました（所持ゲーム・ウィッシュリスト連携には SteamID またはプロフィールURL も入力してください）。"
+		}
+		if warnMsg != "" {
+			summary += "\n警告: " + warnMsg
+		}
+
+		u.statusLabel.SetText("Steam連携設定を保存・同期しました")
+		dialog.ShowInformation("Steam 連携結果", summary, u.window)
+	})
+}
+
+func (u *AppUI) setBusy(busy bool, msg string) {
+	fyne.Do(func() {
+		if busy {
+			u.progressBar.Show()
+			u.progressBar.Start()
+			u.fetchBtn.Disable()
+			u.wikidataBtn.Disable()
+			u.searchBtn.Disable()
+			u.clearSearchBtn.Disable()
+		} else {
+			u.progressBar.Stop()
+			u.progressBar.Hide()
+			u.fetchBtn.Enable()
+			u.wikidataBtn.Enable()
+			u.searchBtn.Enable()
+			u.clearSearchBtn.Enable()
+		}
+		u.updatePagerControls(busy)
+		if msg != "" {
+			u.statusLabel.SetText(msg)
+		}
+	})
+}
+
+func (u *AppUI) updatePagerControls(busy bool) {
+	if u.pageLabel == nil || u.firstPageBtn == nil {
+		return
+	}
+	if u.isWishlistMode() {
+		u.pageLabel.SetText(fmt.Sprintf("ウィッシュリスト全件一括表示 (%d件)", len(u.allGames)))
+		u.firstPageBtn.Disable()
+		u.prevPageBtn.Disable()
+		u.nextPageBtn.Disable()
+		u.loadMoreBtn.Disable()
+		return
+	}
+
+	step := u.selectedFetchCount()
+	if step <= 0 {
+		step = 100
+	}
+	totalPages := 1
+	if u.totalMatching > 0 {
+		totalPages = (u.totalMatching + step - 1) / step
+	}
+	curPage := (u.currentOffset / step) + 1
+	if curPage > totalPages {
+		curPage = totalPages
+	}
+
+	rangeStart := u.currentOffset + 1
+	rangeEnd := u.nextFetchOffset
+	if u.totalMatching == 0 || rangeEnd == 0 {
+		u.pageLabel.SetText("ページ 1 / 1")
+	} else {
+		u.pageLabel.SetText(fmt.Sprintf("ページ %d / %d  (%d〜%d件 / 全%s件)",
+			curPage, totalPages, rangeStart, rangeEnd, formatCommaInt(u.totalMatching)))
+	}
+
+	if busy {
+		u.firstPageBtn.Disable()
+		u.prevPageBtn.Disable()
+		u.nextPageBtn.Disable()
+		u.loadMoreBtn.Disable()
+		return
+	}
+
+	if u.currentOffset > 0 {
+		u.firstPageBtn.Enable()
+		u.prevPageBtn.Enable()
+	} else {
+		u.firstPageBtn.Disable()
+		u.prevPageBtn.Disable()
+	}
+
+	if u.totalMatching > 0 && u.nextFetchOffset < u.totalMatching {
+		u.nextPageBtn.Enable()
+		u.loadMoreBtn.Enable()
+	} else {
+		u.nextPageBtn.Disable()
+		u.loadMoreBtn.Disable()
+	}
+}
+
+func (u *AppUI) selectedSteamSort() int {
+	switch u.sortSelect.Selected {
+	case "トップセラー (Steam)":
+		return 11
+	case "新着トレンド (Steam)":
+		return 20
+	default:
+		return 10
+	}
+}
+
+func (u *AppUI) selectedMinDiscount() int {
+	s := strings.TrimSuffix(u.discountSelect.Selected, "%以上")
+	v, err := strconv.Atoi(s)
+	if err != nil || v <= 0 {
+		return 1
+	}
+	return v
+}
+
+func (u *AppUI) selectedFetchCount() int {
+	s := strings.TrimSuffix(u.countSelect.Selected, "件")
+	v, err := strconv.Atoi(s)
+	if err != nil || v <= 0 {
+		return 100
+	}
+	return v
+}
+
+func (u *AppUI) getOrLoadImage(rawURL string) image.Image {
+	if rawURL == "" {
+		return u.placeholder
+	}
+	u.imgMu.RLock()
+	if img, ok := u.imgCache[rawURL]; ok {
+		u.imgMu.RUnlock()
+		return img
+	}
+	inFlight := u.imgInFlight[rawURL]
+	u.imgMu.RUnlock()
+
+	if !inFlight {
+		u.imgMu.Lock()
+		if !u.imgInFlight[rawURL] {
+			u.imgInFlight[rawURL] = true
+			go u.downloadImage(rawURL)
+		}
+		u.imgMu.Unlock()
+	}
+	return u.placeholder
+}
+
+func (u *AppUI) downloadImage(rawURL string) {
+	u.imgSem <- struct{}{}
+	defer func() { <-u.imgSem }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	b, err := u.steamCli.DownloadBytes(ctx, rawURL)
+	if err != nil {
+		u.imgMu.Lock()
+		delete(u.imgInFlight, rawURL)
+		u.imgMu.Unlock()
+		return
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		u.imgMu.Lock()
+		delete(u.imgInFlight, rawURL)
+		u.imgMu.Unlock()
+		return
+	}
+
+	u.imgMu.Lock()
+	if _, exists := u.imgCache[rawURL]; !exists {
+		u.imgCache[rawURL] = img
+		u.imgOrder = append(u.imgOrder, rawURL)
+		// Keep in-memory image cache bounded while browsing many pages & screenshots.
+		for len(u.imgOrder) > maxCachedImages {
+			evict := u.imgOrder[0]
+			u.imgOrder = u.imgOrder[1:]
+			delete(u.imgCache, evict)
+		}
+	}
+	delete(u.imgInFlight, rawURL)
+	u.imgMu.Unlock()
+
+	fyne.Do(func() {
+		u.gameList.Refresh()
+		for i, m := range u.detailMedia {
+			if m.ThumbURL == rawURL {
+				if i == u.detailMediaIdx {
+					u.detailPreview.SetImage(img)
+				}
+				if i < len(u.detailThumbs) {
+					u.detailThumbs[i].SetImage(img)
+				}
+			}
+		}
+		if u.lightboxImg != nil && u.lightboxURL == rawURL {
+			u.lightboxImg.Image = img
+			u.lightboxImg.Refresh()
+		}
+	})
+}
+
+func makePlaceholderImage(w, h int) image.Image {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	bg := color.RGBA{R: 32, G: 44, B: 58, A: 255}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, bg)
+		}
+	}
+	return img
+}
+
+func joinOrDash(items []string) string {
+	if len(items) == 0 {
+		return "-"
+	}
+	return strings.Join(items, ", ")
+}
+
+func containsInt(list []int, target int) bool {
+	for _, v := range list {
+		if v == target {
+			return true
+		}
+	}
+	return false
+}
+
+func formatCommaInt(n int) string {
+	s := strconv.Itoa(n)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
+}

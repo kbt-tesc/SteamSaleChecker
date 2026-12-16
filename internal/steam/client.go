@@ -1,0 +1,365 @@
+package steam
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	storeQueryEndpoint  = "https://api.steampowered.com/IStoreQueryService/Query/v1/"
+	storeBrowseEndpoint = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
+	storeSearchEndpoint = "https://store.steampowered.com/search/results/"
+	popularTagsURL      = "https://store.steampowered.com/tagdata/populartags/japanese"
+	steamCDNBase        = "https://shared.fastly.steamstatic.com/store_item_assets/"
+)
+
+var reSearchAppID = regexp.MustCompile(`data-ds-appid="([0-9,]+)"`)
+
+// Client talks to Steam Storefront / Web API endpoints.
+type Client struct {
+	httpClient *http.Client
+}
+
+// NewClient creates a Steam API client with sensible timeouts.
+func NewClient() *Client {
+	return &Client{
+		httpClient: &http.Client{
+			Timeout: 25 * time.Second,
+		},
+	}
+}
+
+// FetchPopularTags retrieves Steam tags with Japanese names (no API key required).
+func (c *Client) FetchPopularTags(ctx context.Context) ([]Tag, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, popularTagsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "SteamSaleChecker/0.1")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("steam tags API returned HTTP %d", resp.StatusCode)
+	}
+
+	var tags []Tag
+	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
+		return nil, fmt.Errorf("decode tags: %w", err)
+	}
+	return tags, nil
+}
+
+// QueryDiscountedGames fetches currently discounted games in Japan (JPY, Japanese titles when available).
+// When SearchTerm is specified, it searches across all Steam discounted games via the Store Search endpoint
+// and enriches the results via IStoreBrowseService/GetItems/v1.
+func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*QueryResult, error) {
+	if opts.Count <= 0 {
+		opts.Count = 50
+	}
+	if opts.MinDiscountPercent <= 0 {
+		opts.MinDiscountPercent = 1
+	}
+	if strings.TrimSpace(opts.SearchTerm) != "" {
+		return c.searchDiscountedGames(ctx, opts)
+	}
+
+	filters := map[string]any{
+		"type_filters": map[string]any{
+			"include_games": true,
+		},
+		"price_filters": map[string]any{
+			"min_discount_percent": opts.MinDiscountPercent,
+		},
+	}
+	if len(opts.TagIDs) > 0 {
+		mustMatch := make([]map[string]any, 0, len(opts.TagIDs))
+		for _, tid := range opts.TagIDs {
+			mustMatch = append(mustMatch, map[string]any{
+				"tagids": []int{tid},
+			})
+		}
+		filters["tagids_must_match"] = mustMatch
+	}
+
+	payload := map[string]any{
+		"query": map[string]any{
+			"start":   opts.Start,
+			"count":   opts.Count,
+			"sort":    opts.Sort,
+			"filters": filters,
+		},
+		"context": map[string]any{
+			"language":     "japanese",
+			"country_code": "JP",
+			"steam_realm":  1,
+		},
+		"data_request": map[string]any{
+			"include_assets":      true,
+			"include_basic_info":  true,
+			"include_tag_count":   15,
+			"include_release":     true,
+			"include_reviews":     true,
+			"include_platforms":   true,
+			"include_screenshots": true,
+		},
+	}
+
+	rawJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	params := url.Values{}
+	params.Set("input_json", string(rawJSON))
+	if strings.TrimSpace(opts.APIKey) != "" {
+		params.Set("key", strings.TrimSpace(opts.APIKey))
+	}
+
+	reqURL := storeQueryEndpoint + "?" + params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "SteamSaleChecker/0.1")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("steam query API returned HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	var apiResp storeQueryResponse
+	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+		return nil, fmt.Errorf("decode query response: %w", err)
+	}
+
+	items := make([]GameItem, 0, len(apiResp.Response.StoreItems))
+	for _, si := range apiResp.Response.StoreItems {
+		if item, ok := convertStoreItem(si, false); ok {
+			items = append(items, item)
+		}
+	}
+
+	return &QueryResult{
+		TotalMatching: apiResp.Response.Metadata.TotalMatchingRecords,
+		Items:         items,
+	}, nil
+}
+
+func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (*QueryResult, error) {
+	params := url.Values{}
+	params.Set("term", strings.TrimSpace(opts.SearchTerm))
+	params.Set("start", strconv.Itoa(opts.Start))
+	params.Set("count", strconv.Itoa(opts.Count))
+	params.Set("specials", "1")
+	params.Set("category1", "998") // Games only
+	params.Set("cc", "jp")
+	params.Set("l", "japanese")
+	params.Set("infinite", "1")
+
+	if len(opts.TagIDs) > 0 {
+		tagStrs := make([]string, 0, len(opts.TagIDs))
+		for _, tid := range opts.TagIDs {
+			tagStrs = append(tagStrs, strconv.Itoa(tid))
+		}
+		params.Set("tags", strings.Join(tagStrs, ","))
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, storeSearchEndpoint+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "SteamSaleChecker/0.1")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		return nil, fmt.Errorf("steam search API returned HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	var searchResp struct {
+		Success     int    `json:"success"`
+		TotalCount  int    `json:"total_count"`
+		ResultsHTML string `json:"results_html"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&searchResp); err != nil {
+		return nil, fmt.Errorf("decode search response: %w", err)
+	}
+
+	matches := reSearchAppID.FindAllStringSubmatch(searchResp.ResultsHTML, -1)
+	appIDs := make([]int, 0, len(matches))
+	seen := make(map[int]bool, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		// Skip multi-app bundles if comma-separated; otherwise parse single AppID.
+		rawID := strings.Split(m[1], ",")[0]
+		id, err := strconv.Atoi(rawID)
+		if err == nil && id > 0 && !seen[id] {
+			seen[id] = true
+			appIDs = append(appIDs, id)
+		}
+	}
+
+	if len(appIDs) == 0 {
+		return &QueryResult{TotalMatching: searchResp.TotalCount, Items: nil}, nil
+	}
+
+	detailed, err := c.FetchStoreItems(ctx, appIDs, opts.APIKey, false)
+	if err != nil {
+		return nil, err
+	}
+
+	// Preserve Steam search result relevance ordering and enforce MinDiscountPercent.
+	byID := make(map[int]GameItem, len(detailed))
+	for _, it := range detailed {
+		if it.DiscountPercent >= opts.MinDiscountPercent {
+			byID[it.AppID] = it
+		}
+	}
+
+	ordered := make([]GameItem, 0, len(byID))
+	for _, id := range appIDs {
+		if it, ok := byID[id]; ok {
+			ordered = append(ordered, it)
+		}
+	}
+
+	return &QueryResult{
+		TotalMatching: searchResp.TotalCount,
+		Items:         ordered,
+	}, nil
+}
+
+// DownloadBytes fetches raw image bytes from a Steam CDN URL.
+func (c *Client) DownloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "SteamSaleChecker/0.1")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+}
+
+func buildAssetURL(format, filename string, appID int, fallbackName string) string {
+	if filename == "" {
+		filename = fallbackName
+	}
+	if strings.HasPrefix(filename, "http://") || strings.HasPrefix(filename, "https://") {
+		return filename
+	}
+	if format != "" && strings.Contains(format, "${FILENAME}") {
+		rel := strings.ReplaceAll(format, "${FILENAME}", filename)
+		return steamCDNBase + strings.TrimPrefix(rel, "/")
+	}
+	return fmt.Sprintf("%ssteam/apps/%d/%s", steamCDNBase, appID, filename)
+}
+
+type storeItemDTO struct {
+	AppID     int    `json:"appid"`
+	Name      string `json:"name"`
+	Visible   bool   `json:"visible"`
+	TagIDs    []int  `json:"tagids"`
+	BasicInfo struct {
+		ShortDescription string `json:"short_description"`
+		Developers       []struct {
+			Name string `json:"name"`
+		} `json:"developers"`
+		Publishers []struct {
+			Name string `json:"name"`
+		} `json:"publishers"`
+	} `json:"basic_info"`
+	Assets struct {
+		AssetURLFormat string `json:"asset_url_format"`
+		SmallCapsule   string `json:"small_capsule"`
+		Header         string `json:"header"`
+		MainCapsule    string `json:"main_capsule"`
+	} `json:"assets"`
+	Release struct {
+		SteamReleaseDate int64 `json:"steam_release_date"`
+	} `json:"release"`
+	Platforms struct {
+		Windows         bool `json:"windows"`
+		Mac             bool `json:"mac"`
+		SteamOSLinux    bool `json:"steamos_linux"`
+		SteamDeckCompat int  `json:"steam_deck_compat_category"`
+	} `json:"platforms"`
+	Screenshots struct {
+		AllAges []struct {
+			Filename string `json:"filename"`
+			Ordinal  int    `json:"ordinal"`
+		} `json:"all_ages_screenshots"`
+		Mature []struct {
+			Filename string `json:"filename"`
+			Ordinal  int    `json:"ordinal"`
+		} `json:"mature_content_screenshots"`
+	} `json:"screenshots"`
+	Reviews struct {
+		SummaryFiltered struct {
+			ReviewCount      int    `json:"review_count"`
+			PercentPositive  int    `json:"percent_positive"`
+			ReviewScoreLabel string `json:"review_score_label"`
+		} `json:"summary_filtered"`
+	} `json:"reviews"`
+	BestPurchaseOption struct {
+		OriginalPriceInCents   string `json:"original_price_in_cents"`
+		FinalPriceInCents      string `json:"final_price_in_cents"`
+		FormattedOriginalPrice string `json:"formatted_original_price"`
+		FormattedFinalPrice    string `json:"formatted_final_price"`
+		DiscountPct            int    `json:"discount_pct"`
+		ActiveDiscounts        []struct {
+			DiscountEndDate int64 `json:"discount_end_date"`
+		} `json:"active_discounts"`
+	} `json:"best_purchase_option"`
+}
+
+type storeQueryResponse struct {
+	Response struct {
+		Metadata struct {
+			TotalMatchingRecords int `json:"total_matching_records"`
+			Start                int `json:"start"`
+			Count                int `json:"count"`
+		} `json:"metadata"`
+		StoreItems []storeItemDTO `json:"store_items"`
+	} `json:"response"`
+}
+
+type storeBrowseResponse struct {
+	Response struct {
+		StoreItems []storeItemDTO `json:"store_items"`
+	} `json:"response"`
+}

@@ -1,0 +1,277 @@
+package ui
+
+import (
+	"image"
+	"image/color"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/widget"
+)
+
+// tappableThumb is a clickable thumbnail image with optional highlight border and video play badge.
+type tappableThumb struct {
+	widget.BaseWidget
+	img        *canvas.Image
+	border     *canvas.Rectangle
+	videoBadge *fyne.Container
+	minSize    fyne.Size
+	onTapped   func()
+}
+
+func newTappableThumb(placeholder image.Image, minSize fyne.Size, isVideo bool, onTapped func()) *tappableThumb {
+	t := &tappableThumb{
+		img:      canvas.NewImageFromImage(placeholder),
+		border:   canvas.NewRectangle(color.Transparent),
+		minSize:  minSize,
+		onTapped: onTapped,
+	}
+	t.img.FillMode = canvas.ImageFillContain
+	t.img.SetMinSize(minSize)
+	t.border.CornerRadius = 4
+	t.border.StrokeWidth = 2
+	t.border.StrokeColor = color.Transparent
+
+	if isVideo {
+		bg := canvas.NewRectangle(color.NRGBA{R: 16, G: 24, B: 34, A: 210})
+		bg.CornerRadius = 4
+		txt := canvas.NewText("▶ 動画", color.NRGBA{R: 102, G: 192, B: 244, A: 255})
+		txt.TextSize = 11
+		txt.TextStyle = fyne.TextStyle{Bold: true}
+		pill := container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(2, 2, 6, 6), txt))
+		t.videoBadge = container.NewCenter(pill)
+	}
+
+	t.ExtendBaseWidget(t)
+	return t
+}
+
+func (t *tappableThumb) SetImage(im image.Image) {
+	t.img.Image = im
+	t.img.Refresh()
+}
+
+func (t *tappableThumb) SetActive(active bool) {
+	if active {
+		t.border.StrokeColor = color.NRGBA{R: 102, G: 192, B: 244, A: 255}
+	} else {
+		t.border.StrokeColor = color.NRGBA{R: 60, G: 78, B: 98, A: 140}
+	}
+	t.border.Refresh()
+}
+
+func (t *tappableThumb) Tapped(_ *fyne.PointEvent) {
+	if t.onTapped != nil {
+		t.onTapped()
+	}
+}
+
+func (t *tappableThumb) CreateRenderer() fyne.WidgetRenderer {
+	objs := []fyne.CanvasObject{t.img}
+	if t.videoBadge != nil {
+		objs = append(objs, t.videoBadge)
+	}
+	objs = append(objs, t.border)
+	return widget.NewSimpleRenderer(container.NewStack(objs...))
+}
+
+// tappablePreview is a large clickable hero preview for screenshots (zoom) and trailers (play).
+type tappablePreview struct {
+	widget.BaseWidget
+	img        *canvas.Image
+	bg         *canvas.Rectangle
+	centerPlay *fyne.Container
+	hintText   *canvas.Text
+	hintPill   *fyne.Container
+	onTapped   func()
+}
+
+func newTappablePreview(placeholder image.Image, minSize fyne.Size, onTapped func()) *tappablePreview {
+	bg := canvas.NewRectangle(color.NRGBA{R: 12, G: 18, B: 24, A: 255})
+	bg.CornerRadius = 6
+
+	img := canvas.NewImageFromImage(placeholder)
+	img.FillMode = canvas.ImageFillContain
+	img.SetMinSize(minSize)
+
+	// Center play button overlay (shown only when a trailer is selected)
+	playBg := canvas.NewRectangle(color.NRGBA{R: 20, G: 30, B: 42, A: 205})
+	playBg.CornerRadius = 26
+	playBg.SetMinSize(fyne.NewSize(72, 52))
+	playIcon := canvas.NewText("▶", color.NRGBA{R: 255, G: 255, B: 255, A: 245})
+	playIcon.TextSize = 26
+	playIcon.TextStyle = fyne.TextStyle{Bold: true}
+	centerPlay := container.NewCenter(container.NewStack(playBg, container.NewCenter(playIcon)))
+	centerPlay.Hide()
+
+	// Subtle bottom-right hint pill
+	hintBg := canvas.NewRectangle(color.NRGBA{R: 12, G: 18, B: 26, A: 195})
+	hintBg.CornerRadius = 4
+	hintText := canvas.NewText("クリックで拡大", color.NRGBA{R: 225, G: 238, B: 250, A: 240})
+	hintText.TextSize = 11
+	hintText.TextStyle = fyne.TextStyle{Bold: true}
+	hintInner := container.NewStack(hintBg, container.New(layout.NewCustomPaddedLayout(3, 3, 8, 8), hintText))
+	hintPill := container.NewBorder(nil, container.NewHBox(layout.NewSpacer(), hintInner), nil, nil)
+	hintPill.Hide()
+
+	p := &tappablePreview{
+		img:        img,
+		bg:         bg,
+		centerPlay: centerPlay,
+		hintText:   hintText,
+		hintPill:   hintPill,
+		onTapped:   onTapped,
+	}
+	p.ExtendBaseWidget(p)
+	return p
+}
+
+func (p *tappablePreview) SetImage(im image.Image) {
+	p.img.Image = im
+	p.img.Refresh()
+}
+
+func (p *tappablePreview) SetMode(hasMedia, isVideo bool, caption string) {
+	if !hasMedia {
+		p.centerPlay.Hide()
+		p.hintPill.Hide()
+		return
+	}
+	if isVideo {
+		p.centerPlay.Show()
+		if caption != "" {
+			p.hintText.Text = "▶ クリックで再生: " + caption
+		} else {
+			p.hintText.Text = "▶ クリックで動画を再生"
+		}
+	} else {
+		p.centerPlay.Hide()
+		p.hintText.Text = "クリックで拡大表示"
+	}
+	p.hintText.Refresh()
+	p.hintPill.Show()
+}
+
+func (p *tappablePreview) Tapped(_ *fyne.PointEvent) {
+	if p.onTapped != nil {
+		p.onTapped()
+	}
+}
+
+func (p *tappablePreview) CreateRenderer() fyne.WidgetRenderer {
+	padHint := container.New(layout.NewCustomPaddedLayout(6, 6, 8, 8), p.hintPill)
+	return widget.NewSimpleRenderer(container.NewStack(p.bg, p.img, p.centerPlay, padHint))
+}
+
+// cardSurface wraps content inside a subtle elevated rounded card container.
+type cardSurface struct {
+	bg   *canvas.Rectangle
+	root *fyne.Container
+}
+
+func newCardSurface(content fyne.CanvasObject, bgCol, borderCol color.Color, padTop, padSide float32) *cardSurface {
+	bg := canvas.NewRectangle(bgCol)
+	bg.CornerRadius = 7
+	bg.StrokeWidth = 1
+	bg.StrokeColor = borderCol
+
+	padded := container.New(layout.NewCustomPaddedLayout(padTop, padTop, padSide, padSide), content)
+	return &cardSurface{
+		bg:   bg,
+		root: container.NewStack(bg, padded),
+	}
+}
+
+func (c *cardSurface) SetColors(bgCol, borderCol color.Color) {
+	c.bg.FillColor = bgCol
+	c.bg.StrokeColor = borderCol
+	c.bg.Refresh()
+}
+
+// flowWrapLayout lays out children left-to-right using each child's natural MinSize
+// and wraps cleanly onto the next row when a child exceeds the available width.
+type flowWrapLayout struct {
+	hGap      float32
+	vGap      float32
+	lastWidth float32
+}
+
+func newFlowWrapLayout(hGap, vGap float32, initialWidth ...float32) *flowWrapLayout {
+	w := float32(420)
+	if len(initialWidth) > 0 && initialWidth[0] > 0 {
+		w = initialWidth[0]
+	}
+	return &flowWrapLayout{
+		hGap:      hGap,
+		vGap:      vGap,
+		lastWidth: w,
+	}
+}
+
+func (f *flowWrapLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	if size.Width > 0 {
+		f.lastWidth = size.Width
+	}
+	maxW := size.Width
+	if maxW <= 0 {
+		maxW = f.lastWidth
+	}
+
+	var x, y, rowH float32
+	for _, obj := range objects {
+		if !obj.Visible() {
+			continue
+		}
+		ms := obj.MinSize()
+		w := ms.Width
+		if w > maxW {
+			w = maxW
+		}
+		if x > 0 && x+w > maxW {
+			x = 0
+			y += rowH + f.vGap
+			rowH = 0
+		}
+		obj.Move(fyne.NewPos(x, y))
+		obj.Resize(fyne.NewSize(w, ms.Height))
+		x += w + f.hGap
+		if ms.Height > rowH {
+			rowH = ms.Height
+		}
+	}
+}
+
+func (f *flowWrapLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	maxW := f.lastWidth
+	if maxW < 240 {
+		maxW = 240
+	}
+
+	var x, y, rowH, usedW float32
+	for _, obj := range objects {
+		if !obj.Visible() {
+			continue
+		}
+		ms := obj.MinSize()
+		w := ms.Width
+		if w > maxW {
+			w = maxW
+		}
+		if x > 0 && x+w > maxW {
+			x = 0
+			y += rowH + f.vGap
+			rowH = 0
+		}
+		if x+w > usedW {
+			usedW = x + w
+		}
+		x += w + f.hGap
+		if ms.Height > rowH {
+			rowH = ms.Height
+		}
+	}
+	totalH := y + rowH
+	return fyne.NewSize(usedW, totalH)
+}

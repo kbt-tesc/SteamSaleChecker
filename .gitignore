@@ -1,0 +1,10 @@
+# Binaries & build artifacts
+*.exe
+*.exe~
+*~
+*.syso
+*.zip
+dist/
+
+# Local user data & secrets (API key, SteamID, overrides, logs, cache)
+data/

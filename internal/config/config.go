@@ -8,12 +8,14 @@ import (
 
 // Config holds persisted user settings stored in data/config.json.
 type Config struct {
-	APIKey      string `json:"api_key"`
-	SteamID     string `json:"steam_id"`     // Resolved 17-digit SteamID64
-	SteamInput  string `json:"steam_input"`  // Raw user input (SteamID64, Vanity name, or Profile URL)
-	PersonaName string `json:"persona_name"` // Display name verified via GetPlayerSummaries
-	HideOwned   bool   `json:"hide_owned"`
-	Theme       string `json:"theme"` // "dark" (default Steam dark) or "light"
+	APIKey        string `json:"api_key"`
+	SteamID       string `json:"steam_id"`     // Resolved 17-digit SteamID64
+	SteamInput    string `json:"steam_input"`  // Raw user input (SteamID64, Vanity name, or Profile URL)
+	PersonaName   string `json:"persona_name"` // Display name verified via GetPlayerSummaries
+	HideOwned     bool   `json:"hide_owned"`
+	Theme         string `json:"theme"` // "dark" (default Steam dark) or "light"
+	TrailerWidth  int    `json:"trailer_width,omitempty"`
+	TrailerHeight int    `json:"trailer_height,omitempty"`
 }
 
 // Load reads config from path. Returns a default Config if the file does not exist.

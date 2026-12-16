@@ -1,9 +1,12 @@
 package steam
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseSteamHTMLBlocks(t *testing.T) {
@@ -89,5 +92,45 @@ func TestTrailerProxyHelpers(t *testing.T) {
 	rewritten := rewriteM3U8TagURI(line, base)
 	if !strings.Contains(rewritten, `URI="/hls?url=https%3A%2F%2Fvideo.akamai.steamstatic.com%2Fstore_trailers%2F123%2Faudio_128.m3u8"`) {
 		t.Fatalf("unexpected rewritten m3u8 tag URI: %s", rewritten)
+	}
+}
+
+func TestTrailerWindowSizePersistence(t *testing.T) {
+	savedCh := make(chan [2]int, 1)
+	ConfigureTrailerWindowSize(1200, 760, func(w, h int) {
+		savedCh <- [2]int{w, h}
+	})
+	w, h := TrailerWindowSize()
+	if w != 1200 || h != 760 {
+		t.Fatalf("expected initial configured size 1200x760, got %dx%d", w, h)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/window-size?w=1340&h=820", nil)
+	rec := httptest.NewRecorder()
+	defaultTrailerServer.handleWindowSize(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 No Content, got %d", rec.Code)
+	}
+
+	select {
+	case got := <-savedCh:
+		if got != [2]int{1340, 820} {
+			t.Fatalf("expected callback with 1340x820, got %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for onSizeSaved callback")
+	}
+
+	w2, h2 := TrailerWindowSize()
+	if w2 != 1340 || h2 != 820 {
+		t.Fatalf("expected updated trailer size 1340x820, got %dx%d", w2, h2)
+	}
+
+	// Out-of-bounds sizes must be rejected cleanly
+	badReq := httptest.NewRequest(http.MethodPost, "/window-size?w=50&h=50", nil)
+	badRec := httptest.NewRecorder()
+	defaultTrailerServer.handleWindowSize(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for tiny window size, got %d", badRec.Code)
 	}
 }

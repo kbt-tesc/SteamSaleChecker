@@ -126,6 +126,17 @@ func TestRenderSheetDimensionsClipInsetAndPNGExport(t *testing.T) {
 	if got := resolveBadgeDisplayText("コントローラー対応", st2.BadgeStyle.Labels); got != "PAD" {
 		t.Fatalf("expected custom controller badge 'PAD', got %q", got)
 	}
+	if !isBadgeVisible("最安値", st2.BadgeStyle.Hidden) || !isBadgeVisible("日本語対応", st2.BadgeStyle.Hidden) {
+		t.Fatalf("expected badges visible by default")
+	}
+	st2.BadgeStyle.Hidden.Lowest = true
+	st2.BadgeStyle.Hidden.Custom = true
+	if isBadgeVisible("最安値", st2.BadgeStyle.Hidden) || isBadgeVisible("カスタム", st2.BadgeStyle.Hidden) {
+		t.Fatalf("expected hidden badges to return false")
+	}
+	if !isBadgeVisible("日本語対応", st2.BadgeStyle.Hidden) {
+		t.Fatalf("expected non-hidden badge to stay visible")
+	}
 	mockHeader := image.NewRGBA(image.Rect(0, 0, 460, 215))
 	for y := 0; y < 215; y++ {
 		for x := 0; x < 460; x++ {

@@ -222,7 +222,7 @@ func renderCard(item ListItem, st SheetStyle, lookup ThumbLookup) *image.RGBA {
 	totalBadgesW := 0
 	for _, b := range item.Badges {
 		b = strings.TrimSpace(b)
-		if b == "" {
+		if b == "" || !isBadgeVisible(b, st.BadgeStyle.Hidden) {
 			continue
 		}
 		disp := resolveBadgeDisplayText(b, st.BadgeStyle.Labels)
@@ -446,6 +446,25 @@ func drawPriceBox(dst *image.RGBA, rect image.Rectangle, text string, ps PriceSt
 			float64(rect.Min.X+6), midY,
 			float64(rect.Max.X-6), midY,
 			1.6, fgCol)
+	}
+}
+
+func isBadgeVisible(raw string, hidden BadgeHidden) bool {
+	switch {
+	case strings.Contains(raw, "日本語"):
+		return !hidden.Japanese
+	case strings.Contains(raw, "最安更新") || strings.Contains(raw, "価格更新"):
+		return !hidden.NewLow
+	case strings.Contains(raw, "最安"):
+		return !hidden.Lowest
+	case strings.Contains(raw, "コントローラー"):
+		return !hidden.Controller
+	case strings.Contains(raw, "VR"):
+		return !hidden.VR
+	case strings.Contains(raw, "早期"):
+		return !hidden.EarlyAccess
+	default:
+		return !hidden.Custom
 	}
 }
 

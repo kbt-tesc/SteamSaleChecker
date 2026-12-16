@@ -144,6 +144,7 @@ type AppUI struct {
 	classifier *jpdev.Classifier
 
 	// Persisted user configuration & named showcase lists
+	cfgMu       sync.Mutex
 	configPath  string
 	cfg         *config.Config
 	listsPath   string
@@ -335,6 +336,14 @@ func NewAppUI(a fyne.App, dataDir string, th ...*JapaneseTheme) *AppUI {
 	u.updateAccountButtonLabel()
 	u.updateThemeButtonLabel()
 	u.updateStatsLabel()
+
+	steam.ConfigureTrailerWindowSize(cfg.TrailerWidth, cfg.TrailerHeight, func(w, h int) {
+		u.cfgMu.Lock()
+		u.cfg.TrailerWidth = w
+		u.cfg.TrailerHeight = h
+		_ = config.Save(u.configPath, u.cfg)
+		u.cfgMu.Unlock()
+	})
 
 	// Start initial background fetch only after Fyne's event loop has started.
 	a.Lifecycle().SetOnStarted(func() {
@@ -2875,28 +2884,24 @@ func (u *AppUI) buildShowcaseItemFromGame(g steam.GameItem) showcase.ListItem {
 	}
 }
 
-func (u *AppUI) showGameRowContextMenu(idx int, ev *fyne.PointEvent) {
-	if idx < 0 || idx >= len(u.filteredGames) || u.window == nil || u.window.Canvas() == nil {
-		return
-	}
-	u.gameList.Select(idx)
-	cg := u.filteredGames[idx]
-	g := cg.Game
-
+func (u *AppUI) buildGameRowContextMenu(g steam.GameItem) *fyne.Menu {
 	menuItems := []*fyne.MenuItem{
-		fyne.NewMenuItem("リストに追加 (見出し・本文を入力 / 新規リスト)...", func() {
+		fyne.NewMenuItem("＋リストに追加...", func() {
 			u.promptAddGameToList(g)
 		}),
 	}
 
-	if u.listStore != nil && len(u.listStore.Lists) > 0 {
-		menuItems = append(menuItems, fyne.NewMenuItemSeparator())
-		for i, l := range u.listStore.Lists {
-			targetIdx := i
-			listName := l.Name
-			menuItems = append(menuItems, fyne.NewMenuItem(fmt.Sprintf("「%s」へすぐ追加", listName), func() {
-				u.quickAddGameToList(g, targetIdx)
-			}))
+	if u.listStore != nil {
+		recent := u.listStore.RecentListIndices(5)
+		if len(recent) > 0 {
+			menuItems = append(menuItems, fyne.NewMenuItemSeparator())
+			for _, idx := range recent {
+				targetIdx := idx
+				listName := u.listStore.Lists[idx].Name
+				menuItems = append(menuItems, fyne.NewMenuItem(fmt.Sprintf("「%s」へすぐ追加", listName), func() {
+					u.quickAddGameToList(g, targetIdx)
+				}))
+			}
 		}
 	}
 
@@ -2911,12 +2916,12 @@ func (u *AppUI) showGameRowContextMenu(idx int, ev *fyne.PointEvent) {
 		fyne.NewMenuItem("SteamDB (最安履歴) を開く", func() {
 			u.openExternalURL(fmt.Sprintf("https://steamdb.info/app/%d/", g.AppID))
 		}),
-		fyne.NewMenuItem("ゲーム名をコピー", func() {
-			u.copyGameTitle(g)
-		}),
 		fyne.NewMenuItem("ストアURLをコピー", func() {
 			u.fyneApp.Clipboard().SetContent(g.StoreURL)
 			u.statusLabel.SetText("ストアURLをコピーしました")
+		}),
+		fyne.NewMenuItem("ゲーム名をコピー", func() {
+			u.copyGameTitle(g)
 		}),
 	)
 
@@ -2929,12 +2934,21 @@ func (u *AppUI) showGameRowContextMenu(idx int, ev *fyne.PointEvent) {
 	})
 	copyPubItem.Disabled = len(g.Publishers) == 0
 	menuItems = append(menuItems, copyDevItem, copyPubItem)
+	return fyne.NewMenu("", menuItems...)
+}
+
+func (u *AppUI) showGameRowContextMenu(idx int, ev *fyne.PointEvent) {
+	if idx < 0 || idx >= len(u.filteredGames) || u.window == nil || u.window.Canvas() == nil {
+		return
+	}
+	u.gameList.Select(idx)
+	g := u.filteredGames[idx].Game
 
 	pos := fyne.Position{}
 	if ev != nil {
 		pos = ev.AbsolutePosition
 	}
-	widget.ShowPopUpMenuAtPosition(fyne.NewMenu("", menuItems...), u.window.Canvas(), pos)
+	widget.ShowPopUpMenuAtPosition(u.buildGameRowContextMenu(g), u.window.Canvas(), pos)
 }
 
 func (u *AppUI) copyGameTitle(g steam.GameItem) {
@@ -2996,8 +3010,24 @@ func (u *AppUI) promptAddSelectedToList() {
 	u.promptAddGameToList(cg.Game)
 }
 
+func (u *AppUI) resolveGameTagNames(g steam.GameItem) []string {
+	seen := make(map[string]bool, len(g.TagIDs))
+	out := make([]string, 0, len(g.TagIDs))
+	for _, tid := range g.TagIDs {
+		if name, ok := u.tagNameByID[tid]; ok {
+			name = strings.TrimSpace(name)
+			if name != "" && !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
 func (u *AppUI) promptAddGameToList(g steam.GameItem) {
 	item := u.buildShowcaseItemFromGame(g)
+	gameTags := u.resolveGameTagNames(g)
 
 	if u.listStore == nil {
 		u.listStore = &showcase.Store{}
@@ -3061,6 +3091,14 @@ func (u *AppUI) promptAddGameToList(g steam.GameItem) {
 	listSel.SetSelected(options[0])
 	updateDupHint(options[0])
 
+	tag1Entry := newIMESelectEntry(u.window, gameTags)
+	tag1Entry.SetPlaceHolder("ゲームのタグから選択、または自由入力")
+	tag1Entry.SetText(item.PrimaryTags[0])
+
+	tag2Entry := newIMESelectEntry(u.window, gameTags)
+	tag2Entry.SetPlaceHolder("ゲームのタグから選択、または自由入力")
+	tag2Entry.SetText(item.PrimaryTags[1])
+
 	headEntry := newIMEEntry(u.window)
 	headEntry.SetPlaceHolder("見出し (後からまとめ画像ウィンドウでも編集できます)")
 
@@ -3068,18 +3106,19 @@ func (u *AppUI) promptAddGameToList(g steam.GameItem) {
 	bodyEntry.SetMinRowsVisible(3)
 	bodyEntry.SetText(item.Body)
 
-	tagPreview := strings.TrimSpace(item.PrimaryTags[0] + " / " + item.PrimaryTags[1])
 	badgePreview := strings.Join(item.Badges, ", ")
 	if badgePreview == "" {
 		badgePreview = "(なし)"
 	}
-	infoLbl := widget.NewLabel(fmt.Sprintf("自動抽出タグ: %s   |   バッジ: %s", tagPreview, badgePreview))
+	infoLbl := widget.NewLabel("自動検出バッジ: " + badgePreview)
 	infoLbl.Wrapping = fyne.TextWrapBreak
 	infoLbl.Importance = widget.LowImportance
 
 	formItems := []*widget.FormItem{
 		widget.NewFormItem("追加先リスト", listSel),
 		widget.NewFormItem("新規リスト名", newNameEntry),
+		widget.NewFormItem("主要タグ 1", tag1Entry),
+		widget.NewFormItem("主要タグ 2", tag2Entry),
 		widget.NewFormItem("見出し (任意)", headEntry),
 		widget.NewFormItem("紹介本文 (任意)", bodyEntry),
 		widget.NewFormItem("", infoLbl),
@@ -3090,6 +3129,8 @@ func (u *AppUI) promptAddGameToList(g steam.GameItem) {
 		if !confirmed {
 			return
 		}
+		item.PrimaryTags[0] = strings.TrimSpace(tag1Entry.Text)
+		item.PrimaryTags[1] = strings.TrimSpace(tag2Entry.Text)
 		item.Headline = strings.TrimSpace(headEntry.Text)
 		item.Body = strings.TrimSpace(bodyEntry.Text)
 
@@ -3128,7 +3169,7 @@ func (u *AppUI) promptAddGameToList(g steam.GameItem) {
 			u.statusLabel.SetText(fmt.Sprintf("「%s」をリスト「%s」に登録しました (%d件)", g.Name, target.Name, len(target.Items)))
 		}
 	}, u.window)
-	d.Resize(fyne.NewSize(540, 380))
+	d.Resize(fyne.NewSize(560, 470))
 	d.Show()
 }
 

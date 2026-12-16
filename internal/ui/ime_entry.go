@@ -142,3 +142,93 @@ func (e *imeEntry) syncIMEPosition() {
 
 	setWindowIMEPosition(e.win, fyne.NewPos(pos.X+cur.X, caretTopY), excludeHeight)
 }
+
+// imeSelectEntry wraps widget.SelectEntry (dropdown + free text input) with Japanese IME
+// mode switching and pixel-accurate caret positioning.
+type imeSelectEntry struct {
+	widget.SelectEntry
+	win     fyne.Window
+	focused bool
+}
+
+func newIMESelectEntry(w fyne.Window, options []string) *imeSelectEntry {
+	e := &imeSelectEntry{win: w}
+	e.SetOptions(options)
+	e.Wrapping = fyne.TextWrap(fyne.TextTruncateClip)
+	e.ExtendBaseWidget(e)
+	e.OnCursorChanged = func() {
+		if e.focused {
+			e.syncIMEPosition()
+		}
+	}
+	return e
+}
+
+func (e *imeSelectEntry) FocusGained() {
+	e.focused = true
+	e.SelectEntry.FocusGained()
+	setWindowIMEMode(e.win, imeModeJapanese)
+	e.syncIMEPosition()
+}
+
+func (e *imeSelectEntry) FocusLost() {
+	e.focused = false
+	e.SelectEntry.FocusLost()
+}
+
+func (e *imeSelectEntry) Tapped(ev *fyne.PointEvent) {
+	e.SelectEntry.Tapped(ev)
+	if e.focused {
+		e.syncIMEPosition()
+	}
+}
+
+func (e *imeSelectEntry) TypedRune(r rune) {
+	e.SelectEntry.TypedRune(r)
+	if e.focused {
+		e.syncIMEPosition()
+	}
+}
+
+func (e *imeSelectEntry) TypedKey(ev *fyne.KeyEvent) {
+	e.SelectEntry.TypedKey(ev)
+	if e.focused {
+		e.syncIMEPosition()
+	}
+}
+
+func (e *imeSelectEntry) syncIMEPosition() {
+	if e.win == nil || !e.focused {
+		return
+	}
+	app := fyne.CurrentApp()
+	if app == nil || app.Driver() == nil {
+		return
+	}
+	pos := app.Driver().AbsolutePositionForObject(e)
+	sz := e.Size()
+	pad := theme.Padding()
+	textSize := theme.Size(theme.SizeNameText)
+	textHeight := fyne.MeasureText("あ", textSize, e.TextStyle).Height
+	if textHeight <= 0 {
+		textHeight = textSize
+	}
+
+	cur := e.CursorPosition()
+	if cur.X < pad {
+		cur.X = pad
+	}
+	if sz.Width > pad*2 && cur.X > sz.Width-pad*2 {
+		cur.X = sz.Width - pad*2
+	}
+	relY := cur.Y
+	if sz.Height > textHeight && (relY <= 0 || relY > sz.Height-textHeight) {
+		relY = (sz.Height - textHeight) / 2
+	}
+	caretTopY := pos.Y + relY
+	excludeHeight := (pos.Y + sz.Height) - caretTopY
+	if excludeHeight < textHeight {
+		excludeHeight = textHeight
+	}
+	setWindowIMEPosition(e.win, fyne.NewPos(pos.X+cur.X, caretTopY), excludeHeight)
+}

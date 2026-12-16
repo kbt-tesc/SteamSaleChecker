@@ -140,6 +140,14 @@ type showcaseWindow struct {
 	badgeColorEAEntry     *colorHexField
 	badgeColorCustomEntry *colorHexField
 
+	badgeShowJPCheck     *widget.Check
+	badgeShowLowCheck    *widget.Check
+	badgeShowNewCheck    *widget.Check
+	badgeShowCtrlCheck   *widget.Check
+	badgeShowVRCheck     *widget.Check
+	badgeShowEACheck     *widget.Check
+	badgeShowCustomCheck *widget.Check
+
 	// Right Preview Pane
 	sampleCheck    *widget.Check
 	exportPNGBtn   *widget.Button
@@ -516,6 +524,23 @@ func (sw *showcaseWindow) buildUI() {
 	sw.badgeColorEAEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.EarlyAccess, onStyleChange)
 	sw.badgeColorCustomEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.Custom, onStyleChange)
 
+	sw.badgeShowJPCheck = widget.NewCheck("日本語対応", func(_ bool) { onStyleChange() })
+	sw.badgeShowLowCheck = widget.NewCheck("最安値", func(_ bool) { onStyleChange() })
+	sw.badgeShowNewCheck = widget.NewCheck("最安更新", func(_ bool) { onStyleChange() })
+	sw.badgeShowCtrlCheck = widget.NewCheck("コントローラー対応", func(_ bool) { onStyleChange() })
+	sw.badgeShowVRCheck = widget.NewCheck("VR対応", func(_ bool) { onStyleChange() })
+	sw.badgeShowEACheck = widget.NewCheck("早期アクセス", func(_ bool) { onStyleChange() })
+	sw.badgeShowCustomCheck = widget.NewCheck("自由追加タグ", func(_ bool) { onStyleChange() })
+	badgeShowFlow := container.New(newFlowWrapLayout(6, 2, 420),
+		sw.badgeShowJPCheck,
+		sw.badgeShowLowCheck,
+		sw.badgeShowNewCheck,
+		sw.badgeShowCtrlCheck,
+		sw.badgeShowVRCheck,
+		sw.badgeShowEACheck,
+		sw.badgeShowCustomCheck,
+	)
+
 	resetStyleBtn := widget.NewButton("スタイルを初期値に戻す", func() {
 		sw.activeList().Style = showcase.DefaultSheetStyle()
 		sw.loadStyleToUI(sw.activeList().Style)
@@ -566,6 +591,8 @@ func (sw *showcaseWindow) buildUI() {
 				labeledField("開始パディング X (px):", sw.badgePadXEntry),
 				labeledField("開始パディング Y (px):", sw.badgePadYEntry),
 			),
+			widget.NewLabelWithStyle("ステータスバッジの表示 / 非表示 (全体設定)", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			badgeShowFlow,
 			widget.NewLabelWithStyle("ステータスバッジの表示ラベル ＆ 背景色 (HEX)", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			container.NewGridWithColumns(2,
 				labeledField("日本語対応の表記:", sw.badgeLabelJPEntry),
@@ -880,6 +907,13 @@ func (sw *showcaseWindow) loadStyleToUI(st showcase.SheetStyle) {
 	sw.badgeColorVREntry.SetText(st.BadgeStyle.Colors.VR)
 	sw.badgeColorEAEntry.SetText(st.BadgeStyle.Colors.EarlyAccess)
 	sw.badgeColorCustomEntry.SetText(st.BadgeStyle.Colors.Custom)
+	sw.badgeShowJPCheck.SetChecked(!st.BadgeStyle.Hidden.Japanese)
+	sw.badgeShowLowCheck.SetChecked(!st.BadgeStyle.Hidden.Lowest)
+	sw.badgeShowNewCheck.SetChecked(!st.BadgeStyle.Hidden.NewLow)
+	sw.badgeShowCtrlCheck.SetChecked(!st.BadgeStyle.Hidden.Controller)
+	sw.badgeShowVRCheck.SetChecked(!st.BadgeStyle.Hidden.VR)
+	sw.badgeShowEACheck.SetChecked(!st.BadgeStyle.Hidden.EarlyAccess)
+	sw.badgeShowCustomCheck.SetChecked(!st.BadgeStyle.Hidden.Custom)
 	sw.refreshBadgeCheckLabels(st.BadgeStyle.Labels)
 }
 
@@ -964,6 +998,15 @@ func (sw *showcaseWindow) applyStyleUIToActiveList() {
 			VR:          strings.TrimSpace(sw.badgeColorVREntry.Text()),
 			EarlyAccess: strings.TrimSpace(sw.badgeColorEAEntry.Text()),
 			Custom:      strings.TrimSpace(sw.badgeColorCustomEntry.Text()),
+		},
+		Hidden: showcase.BadgeHidden{
+			Japanese:    !sw.badgeShowJPCheck.Checked,
+			Lowest:      !sw.badgeShowLowCheck.Checked,
+			NewLow:      !sw.badgeShowNewCheck.Checked,
+			Controller:  !sw.badgeShowCtrlCheck.Checked,
+			VR:          !sw.badgeShowVRCheck.Checked,
+			EarlyAccess: !sw.badgeShowEACheck.Checked,
+			Custom:      !sw.badgeShowCustomCheck.Checked,
 		},
 	}
 

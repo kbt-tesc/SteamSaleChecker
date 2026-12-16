@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -89,6 +90,17 @@ func DefaultBadgeColors() BadgeColors {
 	}
 }
 
+// BadgeHidden stores per-category hide flags (false = shown by default, backwards-compatible with saved lists).
+type BadgeHidden struct {
+	Japanese    bool `json:"japanese,omitempty"`
+	Lowest      bool `json:"lowest,omitempty"`
+	NewLow      bool `json:"new_low,omitempty"`
+	Controller  bool `json:"controller,omitempty"`
+	VR          bool `json:"vr,omitempty"`
+	EarlyAccess bool `json:"early_access,omitempty"`
+	Custom      bool `json:"custom,omitempty"`
+}
+
 // BadgeStyle controls status tag pills (e.g. 日本語対応, 最安値, 価格更新, コントローラー対応).
 type BadgeStyle struct {
 	PosV         string      `json:"pos_v"` // "top" or "bottom"
@@ -101,6 +113,7 @@ type BadgeStyle struct {
 	Gap          int         `json:"gap"`
 	Labels       BadgeLabels `json:"labels"`
 	Colors       BadgeColors `json:"colors"`
+	Hidden       BadgeHidden `json:"hidden"`
 }
 
 // SheetStyle stores every visual customization option for a showcase image sheet.
@@ -379,7 +392,16 @@ type NamedList struct {
 	AllowDuplicates bool       `json:"allow_duplicates"`
 	Items           []ListItem `json:"items"`
 	Style           SheetStyle `json:"style"`
+	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+// LastActivityTime returns the most recent timestamp between UpdatedAt and CreatedAt.
+func (l *NamedList) LastActivityTime() time.Time {
+	if !l.UpdatedAt.IsZero() && (l.CreatedAt.IsZero() || !l.UpdatedAt.Before(l.CreatedAt)) {
+		return l.UpdatedAt
+	}
+	return l.CreatedAt
 }
 
 // AddItem adds item to the list. When AllowDuplicates is false (default), an existing entry
@@ -411,19 +433,47 @@ type Store struct {
 	Lists []*NamedList `json:"lists"`
 }
 
+// RecentListIndices returns up to limit indices into s.Lists ordered by most recent
+// UpdatedAt / CreatedAt descending.
+func (s *Store) RecentListIndices(limit int) []int {
+	if s == nil || len(s.Lists) == 0 || limit <= 0 {
+		return nil
+	}
+	idxs := make([]int, 0, len(s.Lists))
+	for i, l := range s.Lists {
+		if l != nil {
+			idxs = append(idxs, i)
+		}
+	}
+	sort.SliceStable(idxs, func(a, b int) bool {
+		ta := s.Lists[idxs[a]].LastActivityTime()
+		tb := s.Lists[idxs[b]].LastActivityTime()
+		if !ta.Equal(tb) {
+			return ta.After(tb)
+		}
+		return idxs[a] > idxs[b]
+	})
+	if len(idxs) > limit {
+		idxs = idxs[:limit]
+	}
+	return idxs
+}
+
 // NewNamedList creates a new empty NamedList with default styles.
 func NewNamedList(name string) *NamedList {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "新しいセールリスト"
 	}
+	now := time.Now()
 	return &NamedList{
-		ID:         fmt.Sprintf("list-%d", time.Now().UnixNano()),
+		ID:         fmt.Sprintf("list-%d", now.UnixNano()),
 		Name:       name,
 		SheetTitle: name,
 		Items:      []ListItem{},
 		Style:      DefaultSheetStyle(),
-		UpdatedAt:  time.Now(),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 }
 
@@ -443,6 +493,12 @@ func LoadStore(path string) (*Store, error) {
 	for _, l := range st.Lists {
 		if l != nil {
 			l.Style.Normalize()
+			if l.CreatedAt.IsZero() && !l.UpdatedAt.IsZero() {
+				l.CreatedAt = l.UpdatedAt
+			}
+			if l.UpdatedAt.IsZero() && !l.CreatedAt.IsZero() {
+				l.UpdatedAt = l.CreatedAt
+			}
 		}
 	}
 	return &st, nil

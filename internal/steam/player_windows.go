@@ -3,6 +3,7 @@
 package steam
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,9 +23,10 @@ func OpenTrailerWindow(m MovieItem, gameTitle, storeURL string) (usedAppWindow b
 		return false, playerURL, nil
 	}
 
+	w, h := TrailerWindowSize()
 	cmd := exec.Command(exe,
 		"--app="+playerURL,
-		"--window-size=980,620",
+		fmt.Sprintf("--window-size=%d,%d", w, h),
 		"--new-window",
 	)
 	if err := cmd.Start(); err != nil {

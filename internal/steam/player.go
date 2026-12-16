@@ -8,21 +8,63 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
+const (
+	defaultTrailerWidth  = 980
+	defaultTrailerHeight = 620
+	minTrailerWidth      = 420
+	maxTrailerWidth      = 3840
+	minTrailerHeight     = 280
+	maxTrailerHeight     = 2160
+)
+
 // LocalTrailerServer serves a lightweight localhost-only HTML5 HLS/MP4 video player
 // and CORS-free proxy strictly for Steam trailer streams (*.steamstatic.com).
 type LocalTrailerServer struct {
-	mu      sync.Mutex
-	baseURL string
-	client  *http.Client
+	mu          sync.Mutex
+	baseURL     string
+	client      *http.Client
+	winW        int
+	winH        int
+	onSizeSaved func(w, h int)
 }
 
 var defaultTrailerServer = &LocalTrailerServer{
 	client: &http.Client{Timeout: 30 * time.Second},
+	winW:   defaultTrailerWidth,
+	winH:   defaultTrailerHeight,
+}
+
+func validTrailerSize(w, h int) bool {
+	return w >= minTrailerWidth && w <= maxTrailerWidth && h >= minTrailerHeight && h <= maxTrailerHeight
+}
+
+// ConfigureTrailerWindowSize sets the initial trailer window size and an optional persistence callback
+// invoked whenever the user resizes or closes the trailer popup window.
+func ConfigureTrailerWindowSize(w, h int, onSaved func(w, h int)) {
+	defaultTrailerServer.mu.Lock()
+	defer defaultTrailerServer.mu.Unlock()
+	if validTrailerSize(w, h) {
+		defaultTrailerServer.winW = w
+		defaultTrailerServer.winH = h
+	}
+	defaultTrailerServer.onSizeSaved = onSaved
+}
+
+// TrailerWindowSize returns the last remembered trailer popup dimensions (default 980x620).
+func TrailerWindowSize() (int, int) {
+	defaultTrailerServer.mu.Lock()
+	defer defaultTrailerServer.mu.Unlock()
+	w, h := defaultTrailerServer.winW, defaultTrailerServer.winH
+	if !validTrailerSize(w, h) {
+		return defaultTrailerWidth, defaultTrailerHeight
+	}
+	return w, h
 }
 
 // PlayerURL starts the local trailer server if needed and returns a localhost URL
@@ -66,6 +108,7 @@ func (s *LocalTrailerServer) ensureStarted() (string, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/player", s.handlePlayer)
 	mux.HandleFunc("/hls", s.handleHLSProxy)
+	mux.HandleFunc("/window-size", s.handleWindowSize)
 
 	srv := &http.Server{Handler: mux}
 	go func() {
@@ -172,6 +215,29 @@ func resolveRelativeURL(base *url.URL, ref string) string {
 	return base.ResolveReference(r).String()
 }
 
+func (s *LocalTrailerServer) handleWindowSize(w http.ResponseWriter, r *http.Request) {
+	rawW := r.URL.Query().Get("w")
+	rawH := r.URL.Query().Get("h")
+	nw, errW := strconv.Atoi(rawW)
+	nh, errH := strconv.Atoi(rawH)
+	if errW != nil || errH != nil || !validTrailerSize(nw, nh) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	changed := s.winW != nw || s.winH != nh
+	s.winW = nw
+	s.winH = nh
+	cb := s.onSizeSaved
+	s.mu.Unlock()
+
+	if changed && cb != nil {
+		go cb(nw, nh)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *LocalTrailerServer) handlePlayer(w http.ResponseWriter, r *http.Request) {
 	hlsRaw := r.URL.Query().Get("hls")
 	mp4Raw := r.URL.Query().Get("mp4")
@@ -198,6 +264,8 @@ func (s *LocalTrailerServer) handlePlayer(w http.ResponseWriter, r *http.Request
 	if storeURL != "" {
 		storeLinkHTML = fmt.Sprintf(`<a class="btn" href="%s" target="_blank" rel="noopener">Steamストアを開く</a>`, html.EscapeString(storeURL))
 	}
+
+	targetW, targetH := TrailerWindowSize()
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
@@ -233,9 +301,45 @@ const video = document.getElementById('v');
 const msg = document.getElementById('msg');
 const hlsSrc = %q;
 const mp4Src = %q;
+const targetW = %d;
+const targetH = %d;
+
+// Apply remembered size even when the browser reuses an existing process.
+try {
+  if (Math.abs(window.outerWidth - targetW) > 8 || Math.abs(window.outerHeight - targetH) > 8) {
+    window.resizeTo(targetW, targetH);
+  }
+} catch (e) {}
+
+let sizeSaveTimer = null;
+let readyToTrackSize = false;
+setTimeout(() => { readyToTrackSize = true; }, 500);
+
+function reportWindowSize() {
+  const w = Math.round(window.outerWidth || window.innerWidth || 0);
+  const h = Math.round(window.outerHeight || window.innerHeight || 0);
+  if (w < 420 || h < 280) return;
+  const endpoint = '/window-size?w=' + w + '&h=' + h;
+  if (navigator.sendBeacon) {
+    navigator.sendBeacon(endpoint);
+  } else {
+    fetch(endpoint, { method: 'POST', keepalive: true }).catch(() => {});
+  }
+}
+
+window.addEventListener('resize', () => {
+  if (!readyToTrackSize) return;
+  clearTimeout(sizeSaveTimer);
+  sizeSaveTimer = setTimeout(reportWindowSize, 250);
+});
+window.addEventListener('beforeunload', reportWindowSize);
+window.addEventListener('pagehide', reportWindowSize);
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') window.close();
+  if (e.key === 'Escape') {
+    reportWindowSize();
+    window.close();
+  }
 });
 
 function play() {
@@ -270,5 +374,5 @@ function play() {
 play();
 </script>
 </body>
-</html>`, html.EscapeString(title), html.EscapeString(title), storeLinkHTML, hlsProxied, mp4Proxied)
+</html>`, html.EscapeString(title), html.EscapeString(title), storeLinkHTML, hlsProxied, mp4Proxied, targetW, targetH)
 }

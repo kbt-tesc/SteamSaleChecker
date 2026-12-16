@@ -2,7 +2,9 @@ package ui
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -12,6 +14,7 @@ import (
 
 	"steam-sale-checker/internal/config"
 	"steam-sale-checker/internal/jpdev"
+	"steam-sale-checker/internal/showcase"
 	"steam-sale-checker/internal/steam"
 )
 
@@ -404,6 +407,66 @@ func TestShowcaseWindowAndItemExtraction(t *testing.T) {
 	if got := sw.badgeColorLowEntry.Text(); got != "#128876" {
 		t.Fatalf("expected reset button to restore default #128876, got %q", got)
 	}
+
+	// Verify global status badge visibility checkboxes (default all shown)
+	if !sw.badgeShowJPCheck.Checked || !sw.badgeShowLowCheck.Checked || !sw.badgeShowCustomCheck.Checked {
+		t.Fatalf("expected all status badge visibility checks checked by default")
+	}
+	sw.badgeShowLowCheck.SetChecked(false)
+	sw.applyStyleUIToActiveList()
+	if !sw.activeList().Style.BadgeStyle.Hidden.Lowest || sw.activeList().Style.BadgeStyle.Hidden.Japanese {
+		t.Fatalf("unexpected BadgeStyle.Hidden state: %+v", sw.activeList().Style.BadgeStyle.Hidden)
+	}
+
+	// Verify right-click context menu shows at most the 5 most recently created/updated lists
+	baseTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	mkList := func(name string, mins int) *showcase.NamedList {
+		nl := showcase.NewNamedList(name)
+		nl.CreatedAt = baseTime.Add(time.Duration(mins) * time.Minute)
+		nl.UpdatedAt = nl.CreatedAt
+		return nl
+	}
+	lOld := mkList("Oldest", 1)
+	l2 := mkList("L2", 2)
+	l3 := mkList("L3", 3)
+	l4 := mkList("L4", 4)
+	l5 := mkList("L5", 5)
+	lNewest := mkList("Newest", 10)
+	// Simulate L2 being updated most recently so it jumps to the top
+	l2.UpdatedAt = baseTime.Add(20 * time.Minute)
+
+	appUI.listStore = &showcase.Store{
+		Lists: []*showcase.NamedList{lOld, l2, l3, l4, l5, lNewest},
+	}
+	menuLarge := appUI.buildGameRowContextMenu(steam.GameItem{AppID: 555, Name: "テストRPG"})
+	var quickLabels []string
+	for _, mi := range menuLarge.Items {
+		if strings.HasSuffix(mi.Label, "へすぐ追加") {
+			quickLabels = append(quickLabels, mi.Label)
+		}
+	}
+	if len(quickLabels) != 5 {
+		t.Fatalf("expected at most 5 recent lists in context menu, got %d: %v", len(quickLabels), quickLabels)
+	}
+	if quickLabels[0] != "「L2」へすぐ追加" || quickLabels[1] != "「Newest」へすぐ追加" {
+		t.Fatalf("expected most recently updated lists first, got %v", quickLabels)
+	}
+	for _, lbl := range quickLabels {
+		if lbl == "「Oldest」へすぐ追加" {
+			t.Fatalf("did not expect 6th oldest list in context menu: %v", quickLabels)
+		}
+	}
+
+	// Verify tag dropdown options & imeSelectEntry
+	tags := appUI.resolveGameTagNames(steam.GameItem{TagIDs: []int{4434, 1716, 3964}})
+	if len(tags) != 3 || tags[0] != "JRPG" || tags[1] != "ローグライク" {
+		t.Fatalf("unexpected resolved game tags: %v", tags)
+	}
+	selEnt := newIMESelectEntry(sw.win, tags)
+	selEnt.SetText("カスタムタグ")
+	selEnt.FocusGained()
+	selEnt.TypedRune('あ')
+	selEnt.FocusLost()
 	if dir := defaultDocumentsDir(); dir == "" {
 		t.Fatalf("expected non-empty defaultDocumentsDir")
 	}

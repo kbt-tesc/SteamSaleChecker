@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -19,6 +20,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"steam-sale-checker/internal/showcase"
+	"steam-sale-checker/internal/steam"
 )
 
 var presetStatusBadges = []string{
@@ -44,8 +46,9 @@ type showcaseWindow struct {
 	renderSeq     uint64
 
 	// Top list selector bar
-	listSelect  *widget.Select
-	statusLabel *widget.Label
+	listSelect      *widget.Select
+	refreshPriceBtn *widget.Button
+	statusLabel     *widget.Label
 
 	// Left tab switcher (placed in Border top so hit-testing always stays above scrolled content)
 	activeTabIdx int
@@ -255,6 +258,9 @@ func (sw *showcaseWindow) buildUI() {
 	delListBtn := widget.NewButton("削除", func() {
 		sw.deleteActiveList()
 	})
+	sw.refreshPriceBtn = widget.NewButtonWithIcon("価格を最新化", theme.ViewRefreshIcon(), func() {
+		sw.promptRefreshListPrices()
+	})
 	saveBtn := widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), func() {
 		sw.applyAllUIToActiveList()
 		sw.saveStore()
@@ -269,7 +275,7 @@ func (sw *showcaseWindow) buildUI() {
 		container.NewBorder(
 			nil, nil,
 			container.NewHBox(widget.NewLabel("リスト:"), sw.listSelect, newListBtn, renameListBtn, dupListBtn, delListBtn),
-			container.NewHBox(saveBtn),
+			container.NewHBox(sw.refreshPriceBtn, saveBtn),
 			nil,
 		),
 		sw.statusLabel,
@@ -1194,6 +1200,203 @@ func (sw *showcaseWindow) exportPNG() {
 			})
 		}()
 	})
+}
+
+func (sw *showcaseWindow) promptRefreshListPrices() {
+	l := sw.activeList()
+	targetCount := 0
+	for _, it := range l.Items {
+		if it.AppID > 0 {
+			targetCount++
+		}
+	}
+	if targetCount == 0 {
+		dialog.ShowInformation("更新対象がありません", "このリストに Steam ゲームが登録されていません。メイン画面からゲームを追加してから実行してください。", sw.win)
+		return
+	}
+
+	msg := widget.NewLabel(fmt.Sprintf(
+		"リスト「%s」（%d件）の元価格・新価格・割引率を Steam の最新価格で上書き更新します。\n※ 見出し・本文・主要タグ・並び順は変更されません。",
+		l.Name, targetCount,
+	))
+	msg.Wrapping = fyne.TextWrapBreak
+
+	updateBadgesCheck := widget.NewCheck("バッジも更新する (最安値 / 最安更新 / コントローラー / VR / 早期アクセス)", nil)
+	updateBadgesCheck.SetChecked(true)
+
+	body := container.NewVBox(msg, updateBadgesCheck)
+	d := dialog.NewCustomConfirm("価格を最新情報に更新", "更新する", "キャンセル", body, func(confirmed bool) {
+		if !confirmed {
+			return
+		}
+		sw.applyAllUIToActiveList()
+		sw.refreshListPrices(updateBadgesCheck.Checked)
+	}, sw.win)
+	d.Resize(fyne.NewSize(500, 210))
+	d.Show()
+}
+
+func (sw *showcaseWindow) refreshListPrices(updateBadges bool) {
+	l := sw.activeList()
+	listID := l.ID
+	seen := make(map[int]bool, len(l.Items))
+	appIDs := make([]int, 0, len(l.Items))
+	for _, it := range l.Items {
+		if it.AppID > 0 && !seen[it.AppID] {
+			seen[it.AppID] = true
+			appIDs = append(appIDs, it.AppID)
+		}
+	}
+	if len(appIDs) == 0 {
+		return
+	}
+
+	sw.refreshPriceBtn.Disable()
+	sw.exportProgress.SetValue(0.1)
+	sw.exportStatus.SetText(fmt.Sprintf("最新価格を取得中 (%dタイトル)...", len(appIDs)))
+	sw.exportBox.Show()
+	sw.statusLabel.SetText("Steam から最新価格を取得中...")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+
+		latestItems, err := sw.owner.steamCli.FetchStoreItems(ctx, appIDs, sw.owner.cfg.APIKey, true)
+		if err != nil {
+			fyne.Do(func() {
+				sw.refreshPriceBtn.Enable()
+				sw.exportBox.Hide()
+				sw.statusLabel.SetText("価格更新エラー: " + err.Error())
+				dialog.ShowError(err, sw.win)
+			})
+			return
+		}
+
+		byID := make(map[int]steam.GameItem, len(latestItems))
+		for _, g := range latestItems {
+			byID[g.AppID] = g
+		}
+
+		var histMap map[int]*steam.PriceHistory
+		if updateBadges {
+			fyne.Do(func() {
+				sw.exportProgress.SetValue(0.6)
+				sw.exportStatus.SetText("過去最安値バッジを更新中...")
+			})
+			histMap, _ = sw.owner.steamCli.FetchPriceHistory(ctx, appIDs)
+		}
+
+		fyne.Do(func() {
+			sw.refreshPriceBtn.Enable()
+			sw.exportProgress.SetValue(1.0)
+			sw.exportBox.Hide()
+
+			// Find the target list in case user switched lists during fetch.
+			var target *showcase.NamedList
+			for _, candidate := range sw.owner.listStore.Lists {
+				if candidate != nil && candidate.ID == listID {
+					target = candidate
+					break
+				}
+			}
+			if target == nil {
+				return
+			}
+
+			updatedCnt, onSaleCnt, regularCnt := 0, 0, 0
+			for i := range target.Items {
+				g, ok := byID[target.Items[i].AppID]
+				if !ok {
+					continue
+				}
+				var hist *steam.PriceHistory
+				if histMap != nil {
+					hist = histMap[g.AppID]
+				}
+				det, _ := sw.owner.steamCli.CachedAppDetails(g.AppID)
+				applyRefreshedPriceAndBadges(&target.Items[i], g, hist, det, updateBadges)
+				updatedCnt++
+				if g.DiscountPercent > 0 {
+					onSaleCnt++
+				} else {
+					regularCnt++
+				}
+			}
+
+			target.UpdatedAt = time.Now()
+			_ = showcase.SaveStore(sw.owner.listsPath, sw.owner.listStore)
+
+			if sw.activeList().ID == target.ID {
+				sw.itemsList.Refresh()
+				sw.loadActiveItemToUI()
+				sw.scheduleRender()
+			}
+			badgeNote := ""
+			if updateBadges {
+				badgeNote = "・バッジ更新済"
+			}
+			sw.statusLabel.SetText(fmt.Sprintf("最新価格へ更新完了 (%d件: セール中 %d件 / 定価 %d件%s)", updatedCnt, onSaleCnt, regularCnt, badgeNote))
+		})
+	}()
+}
+
+func applyRefreshedPriceAndBadges(item *showcase.ListItem, latest steam.GameItem, hist *steam.PriceHistory, det *steam.AppDetails, updateBadges bool) {
+	item.DiscountPercent = latest.DiscountPercent
+	if latest.DiscountPercent > 0 {
+		item.OriginalPrice = latest.FormattedOriginal
+		item.SalePrice = latest.FormattedFinal
+	} else {
+		item.OriginalPrice = ""
+		item.SalePrice = latest.FormattedFinal
+	}
+
+	if !updateBadges {
+		return
+	}
+
+	// Preserve existing Japanese badge (if appdetails wasn't fetched) and any user custom badges.
+	presetSet := make(map[string]bool, len(presetStatusBadges))
+	for _, p := range presetStatusBadges {
+		presetSet[p] = true
+	}
+	hadJapanese := false
+	var customBadges []string
+	for _, b := range item.Badges {
+		b = strings.TrimSpace(b)
+		if b == "" {
+			continue
+		}
+		if b == "日本語対応" {
+			hadJapanese = true
+		}
+		if !presetSet[b] {
+			customBadges = append(customBadges, b)
+		}
+	}
+
+	var nextBadges []string
+	if (det != nil && det.SupportsJapanese) || (det == nil && hadJapanese) {
+		nextBadges = append(nextBadges, "日本語対応")
+	}
+	if hist != nil && hist.HasData {
+		switch hist.CompareCurrent(latest.FinalPriceCents, latest.DiscountPercent) {
+		case steam.LowStatusNewRecord:
+			nextBadges = append(nextBadges, "最安更新")
+		case steam.LowStatusMatch:
+			nextBadges = append(nextBadges, "最安値")
+		}
+	}
+	if latest.ControllerSupported {
+		nextBadges = append(nextBadges, "コントローラー対応")
+	}
+	if latest.VRSupported {
+		nextBadges = append(nextBadges, "VR対応")
+	}
+	if containsInt(latest.TagIDs, 493) {
+		nextBadges = append(nextBadges, "早期アクセス")
+	}
+	nextBadges = append(nextBadges, customBadges...)
+	item.Badges = nextBadges
 }
 
 func (sw *showcaseWindow) promptNewList() {

@@ -41,6 +41,56 @@ func TestParseSteamHTMLBlocks(t *testing.T) {
 	}
 }
 
+func TestUnescapeSteamTextAndStoreItemDecoding(t *testing.T) {
+	if got := unescapeSteamText("Rabbit &amp;amp; Bear&#39;s &quot;Game&quot;&nbsp;DX"); got != `Rabbit & Bear's "Game" DX` {
+		t.Fatalf("unexpected unescapeSteamText output: %q", got)
+	}
+
+	dto := storeItemDTO{
+		AppID:   1658280,
+		Name:    "Eiyuden &amp; Chronicle&#39;s Rising",
+		Visible: true,
+	}
+	dto.BasicInfo.ShortDescription = "Action &amp;amp; RPG &quot;Demo&quot;"
+	dto.BasicInfo.Developers = []struct {
+		Name string `json:"name"`
+	}{{Name: "Rabbit &amp; Bear Studios"}}
+	dto.BasicInfo.Publishers = []struct {
+		Name string `json:"name"`
+	}{{Name: "505 &amp; Games"}}
+	dto.Reviews.SummaryFiltered.ReviewScoreLabel = "Very &amp; Positive"
+	dto.BestPurchaseOption.DiscountPct = 50
+	dto.BestPurchaseOption.FinalPriceInCents = "100000"
+	dto.BestPurchaseOption.OriginalPriceInCents = "200000"
+	dto.BestPurchaseOption.FormattedFinalPrice = "¥1,000"
+	dto.BestPurchaseOption.FormattedOriginalPrice = "¥2,000"
+
+	g, ok := convertStoreItem(dto, false)
+	if !ok {
+		t.Fatal("expected store item to convert")
+	}
+	if g.Name != "Eiyuden & Chronicle's Rising" {
+		t.Errorf("Name = %q", g.Name)
+	}
+	if g.ShortDescription != `Action & RPG "Demo"` {
+		t.Errorf("ShortDescription = %q", g.ShortDescription)
+	}
+	if len(g.Developers) != 1 || g.Developers[0] != "Rabbit & Bear Studios" {
+		t.Errorf("Developers = %v", g.Developers)
+	}
+	if len(g.Publishers) != 1 || g.Publishers[0] != "505 & Games" {
+		t.Errorf("Publishers = %v", g.Publishers)
+	}
+	if g.ReviewScoreLabel != "Very & Positive" {
+		t.Errorf("ReviewScoreLabel = %q", g.ReviewScoreLabel)
+	}
+
+	blocks := ParseSteamHTMLBlocks(`<p>Double &amp;amp; encoded &amp;#39;quote&amp;#39;</p>`)
+	if len(blocks) != 1 || blocks[0].Text != "Double & encoded 'quote'" {
+		t.Fatalf("unexpected double-encoded HTML block: %+v", blocks)
+	}
+}
+
 func TestParseJapaneseSteamHeadingPatterns(t *testing.T) {
 	raw := `【商品概要】<br>
 <strong>未知の新物質と、その利権を巡る抗争</strong><br>

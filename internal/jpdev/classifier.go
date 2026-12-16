@@ -153,7 +153,13 @@ func (c *Classifier) loadOverrides() {
 	}
 	var m map[string]Origin
 	if err := json.Unmarshal(b, &m); err == nil && m != nil {
-		c.overrides = m
+		normalized := make(map[string]Origin, len(m))
+		for k, v := range m {
+			if nk := NormalizeName(k); nk != "" {
+				normalized[nk] = v
+			}
+		}
+		c.overrides = normalized
 		c.rebuildOverrideCompactLocked()
 	}
 }

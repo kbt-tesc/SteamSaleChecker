@@ -119,6 +119,38 @@ func TestClassifierCoreCases(t *testing.T) {
 			wantOrigin:    OriginForeign,
 			wantJPPubNote: false,
 		},
+		{
+			name:          "HTML entity &amp; in JP developer name matches builtin dict (Rabbit & Bear Studios)",
+			appID:         1658280,
+			devs:          []string{"Rabbit &amp; Bear Studios"},
+			pubs:          []string{"505 Games"},
+			wantOrigin:    OriginJP,
+			wantJPPubNote: false,
+		},
+		{
+			name:          "Double-encoded &amp;amp; and full-width ＆ match builtin dict",
+			appID:         1658281,
+			devs:          []string{"Rabbit &amp;amp; Bear Studios"},
+			pubs:          []string{"505 Games"},
+			wantOrigin:    OriginJP,
+			wantJPPubNote: false,
+		},
+		{
+			name:          "HTML entity &#39; in JP developer name matches builtin dict (Chilla's Art)",
+			appID:         1557740,
+			devs:          []string{"Chilla&#39;s Art"},
+			pubs:          []string{"Chilla&#39;s Art"},
+			wantOrigin:    OriginJP,
+			wantJPPubNote: false,
+		},
+		{
+			name:          "HTML entity &#39; in Foreign developer name matches builtin dict (DON'T NOD)",
+			appID:         319630,
+			devs:          []string{"DON&#39;T NOD"},
+			pubs:          []string{"Square Enix"},
+			wantOrigin:    OriginForeign,
+			wantJPPubNote: true,
+		},
 	}
 
 	for _, tc := range tests {

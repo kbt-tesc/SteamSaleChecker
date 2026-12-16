@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"regexp"
@@ -167,7 +166,7 @@ func (c *Client) FetchAppDetails(ctx context.Context, appID int) (*AppDetails, e
 		}
 		movies = append(movies, MovieItem{
 			ID:           m.ID,
-			Name:         strings.TrimSpace(m.Name),
+			Name:         unescapeSteamText(m.Name),
 			ThumbnailURL: m.Thumbnail,
 			HLSURL:       m.HLSH264,
 			MP4URL:       mp4,
@@ -287,7 +286,7 @@ func ParseSteamHTMLBlocks(rawHTML string) []DescBlock {
 	s = reBrTag.ReplaceAllString(s, "\n")
 	s = reBlockEnd.ReplaceAllString(s, "\n")
 	s = reAnyTag.ReplaceAllString(s, "")
-	s = html.UnescapeString(s)
+	s = unescapeSteamText(s)
 
 	lines := strings.Split(s, "\n")
 	blocks := make([]DescBlock, 0, len(lines))
@@ -383,7 +382,7 @@ func detectJapaneseHeadingLine(line string) (DescBlockKind, string) {
 func cleanInlineHTML(s string) string {
 	s = reBrTag.ReplaceAllString(s, " ")
 	s = reAnyTag.ReplaceAllString(s, "")
-	s = html.UnescapeString(s)
+	s = unescapeSteamText(s)
 	s = reMultiSpace.ReplaceAllString(s, " ")
 	return strings.TrimSpace(s)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"sort"
@@ -499,9 +500,33 @@ func LoadStore(path string) (*Store, error) {
 			if l.UpdatedAt.IsZero() && !l.CreatedAt.IsZero() {
 				l.UpdatedAt = l.CreatedAt
 			}
+			for i := range l.Items {
+				l.Items[i].Title = unescapeHTMLText(l.Items[i].Title)
+				l.Items[i].PrimaryTags[0] = unescapeHTMLText(l.Items[i].PrimaryTags[0])
+				l.Items[i].PrimaryTags[1] = unescapeHTMLText(l.Items[i].PrimaryTags[1])
+				l.Items[i].Headline = unescapeHTMLText(l.Items[i].Headline)
+				l.Items[i].Body = unescapeHTMLText(l.Items[i].Body)
+				for j := range l.Items[i].Badges {
+					l.Items[i].Badges[j] = unescapeHTMLText(l.Items[i].Badges[j])
+				}
+			}
 		}
 	}
 	return &st, nil
+}
+
+func unescapeHTMLText(s string) string {
+	if s == "" || !strings.Contains(s, "&") {
+		return s
+	}
+	for i := 0; i < 2; i++ {
+		next := html.UnescapeString(s)
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
 }
 
 // SaveStore writes data/lists.json neatly formatted.

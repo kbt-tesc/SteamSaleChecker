@@ -338,14 +338,14 @@ func convertStoreItem(si storeItemDTO, includeNonDiscounted bool) (GameItem, boo
 
 	devs := make([]string, 0, len(si.BasicInfo.Developers))
 	for _, d := range si.BasicInfo.Developers {
-		if strings.TrimSpace(d.Name) != "" {
-			devs = append(devs, strings.TrimSpace(d.Name))
+		if name := unescapeSteamText(d.Name); name != "" {
+			devs = append(devs, name)
 		}
 	}
 	pubs := make([]string, 0, len(si.BasicInfo.Publishers))
 	for _, p := range si.BasicInfo.Publishers {
-		if strings.TrimSpace(p.Name) != "" {
-			pubs = append(pubs, strings.TrimSpace(p.Name))
+		if name := unescapeSteamText(p.Name); name != "" {
+			pubs = append(pubs, name)
 		}
 	}
 
@@ -395,8 +395,8 @@ func convertStoreItem(si storeItemDTO, includeNonDiscounted bool) (GameItem, boo
 
 	return GameItem{
 		AppID:               si.AppID,
-		Name:                si.Name,
-		ShortDescription:    si.BasicInfo.ShortDescription,
+		Name:                unescapeSteamText(si.Name),
+		ShortDescription:    unescapeSteamText(si.BasicInfo.ShortDescription),
 		Developers:          devs,
 		Publishers:          pubs,
 		TagIDs:              si.TagIDs,
@@ -420,7 +420,7 @@ func convertStoreItem(si storeItemDTO, includeNonDiscounted bool) (GameItem, boo
 		VROnly:              vrOnly,
 		ReviewCount:         si.Reviews.SummaryFiltered.ReviewCount,
 		ReviewPercent:       si.Reviews.SummaryFiltered.PercentPositive,
-		ReviewScoreLabel:    si.Reviews.SummaryFiltered.ReviewScoreLabel,
+		ReviewScoreLabel:    unescapeSteamText(si.Reviews.SummaryFiltered.ReviewScoreLabel),
 		ReleaseDateUnix:     si.Release.SteamReleaseDate,
 	}, true
 }

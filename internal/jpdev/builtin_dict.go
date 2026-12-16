@@ -1,6 +1,7 @@
 package jpdev
 
 import (
+	"html"
 	"regexp"
 	"strings"
 )
@@ -16,8 +17,18 @@ func NormalizeName(s string) string {
 	if s == "" {
 		return ""
 	}
-	// Replace full-width space with normal space
+	// Decode HTML entities (including Steam's occasional double-encoded &amp;amp; / &#39;)
+	for i := 0; i < 2; i++ {
+		next := html.UnescapeString(s)
+		if next == s {
+			break
+		}
+		s = next
+	}
+	// Normalize full-width spaces, NBSP, and full-width ampersand
 	s = strings.ReplaceAll(s, "\u3000", " ")
+	s = strings.ReplaceAll(s, "\u00a0", " ")
+	s = strings.ReplaceAll(s, "＆", "&")
 	s = strings.ToLower(s)
 	s = reSymbols.ReplaceAllString(s, " ")
 	s = reSpaces.ReplaceAllString(s, " ")

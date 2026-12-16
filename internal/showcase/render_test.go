@@ -59,6 +59,21 @@ func TestStoreSaveAndLoad(t *testing.T) {
 	if dupList.Items[0].Headline != "見出しB" || dupList.Items[1].Headline != "見出しC" || dupList.Items[0].Body == dupList.Items[1].Body {
 		t.Fatalf("expected independent headlines and bodies on duplicate entries: %+v", dupList.Items)
 	}
+
+	// Verify persisted HTML entities in existing lists.json are decoded on LoadStore
+	rawPath := filepath.Join(t.TempDir(), "entities.json")
+	rawJSON := `{"lists":[{"id":"l1","name":"Test","items":[{"app_id":1,"title":"A &amp; B&#39;s Quest","primary_tags":["Action &amp; RPG","Co-op"],"headline":"Best &amp;amp; Fun","body":"Buy &quot;Now&quot;","badges":["A &amp; B"]}]}]}`
+	if err := os.WriteFile(rawPath, []byte(rawJSON), 0o644); err != nil {
+		t.Fatalf("write entities.json: %v", err)
+	}
+	entStore, err := LoadStore(rawPath)
+	if err != nil {
+		t.Fatalf("LoadStore entities.json: %v", err)
+	}
+	gotIt := entStore.Lists[0].Items[0]
+	if gotIt.Title != "A & B's Quest" || gotIt.PrimaryTags[0] != "Action & RPG" || gotIt.Headline != "Best & Fun" || gotIt.Body != `Buy "Now"` || gotIt.Badges[0] != "A & B" {
+		t.Fatalf("expected HTML entities decoded on LoadStore, got %+v", gotIt)
+	}
 }
 
 func TestRenderSheetDimensionsClipInsetAndPNGExport(t *testing.T) {

@@ -491,4 +491,72 @@ func TestShowcaseWindowAndItemExtraction(t *testing.T) {
 	if sw.activeTabIdx != 2 {
 		t.Fatalf("expected tab switch to index 2 after tapping Tab 3, got %d", sw.activeTabIdx)
 	}
+
+	// Verify refresh price alert dialog opens cleanly with confirmation & checkbox
+	sw.promptRefreshListPrices()
+	if len(sw.win.Canvas().Overlays().List()) == 0 {
+		t.Fatalf("expected confirmation alert overlay from promptRefreshListPrices")
+	}
+	sw.win.Canvas().Overlays().Remove(sw.win.Canvas().Overlays().Top())
+}
+
+func TestApplyRefreshedPriceAndBadges(t *testing.T) {
+	orig := showcase.ListItem{
+		AppID:           555,
+		Title:           "テストRPG",
+		PrimaryTags:     [2]string{"JRPG", "名作"},
+		OriginalPrice:   "¥4,000",
+		SalePrice:       "¥2,000",
+		DiscountPercent: 50,
+		Headline:        "ユーザー見出し",
+		Body:            "ユーザー紹介文",
+		Badges:          []string{"日本語対応", "最安値", "コントローラー対応", "神ゲー"},
+	}
+
+	// 1. Price-only refresh (updateBadges=false): sale changed to 75% off, badges untouched
+	pOnly := orig
+	latestSale := steam.GameItem{
+		AppID:               555,
+		FormattedOriginal:   "¥4,000",
+		FormattedFinal:      "¥1,000",
+		FinalPriceCents:     100000,
+		DiscountPercent:     75,
+		ControllerSupported: true,
+		VRSupported:         true,
+	}
+	hist := &steam.PriceHistory{HasData: true, Currency: "JPY", LowestPriceYen: 1500, LowestDiscountPct: 62}
+	applyRefreshedPriceAndBadges(&pOnly, latestSale, hist, nil, false)
+	if pOnly.OriginalPrice != "¥4,000" || pOnly.SalePrice != "¥1,000" || pOnly.DiscountPercent != 75 {
+		t.Fatalf("unexpected refreshed price (price-only): %+v", pOnly)
+	}
+	if pOnly.Headline != "ユーザー見出し" || pOnly.Body != "ユーザー紹介文" || pOnly.PrimaryTags[0] != "JRPG" {
+		t.Fatalf("user-authored fields must be preserved: %+v", pOnly)
+	}
+	if len(pOnly.Badges) != len(orig.Badges) || pOnly.Badges[1] != "最安値" {
+		t.Fatalf("badges must stay unchanged when updateBadges=false, got %v", pOnly.Badges)
+	}
+
+	// 2. Price + badges refresh (updateBadges=true) on new historical low: preserves 日本語対応 & custom 神ゲー, updates to 最安更新 + VR対応
+	withBadges := orig
+	applyRefreshedPriceAndBadges(&withBadges, latestSale, hist, nil, true)
+	wantBadges := "日本語対応,最安更新,コントローラー対応,VR対応,神ゲー"
+	if got := strings.Join(withBadges.Badges, ","); got != wantBadges {
+		t.Fatalf("unexpected updated badges on new low: got %q, want %q", got, wantBadges)
+	}
+
+	// 3. Sale ended (DiscountPercent=0): OriginalPrice cleared, 最安値 removed, custom badge kept
+	saleEnded := orig
+	regularItem := steam.GameItem{
+		AppID:           555,
+		FormattedFinal:  "¥4,000",
+		FinalPriceCents: 400000,
+		DiscountPercent: 0,
+	}
+	applyRefreshedPriceAndBadges(&saleEnded, regularItem, hist, nil, true)
+	if saleEnded.OriginalPrice != "" || saleEnded.SalePrice != "¥4,000" || saleEnded.DiscountPercent != 0 {
+		t.Fatalf("expected regular price with empty OriginalPrice when sale ended: %+v", saleEnded)
+	}
+	if got := strings.Join(saleEnded.Badges, ","); got != "日本語対応,神ゲー" {
+		t.Fatalf("expected 日本語対応 and custom badge preserved when sale ended, got %q", got)
+	}
 }

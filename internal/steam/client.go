@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -12,6 +13,23 @@ import (
 	"strings"
 	"time"
 )
+
+// unescapeSteamText decodes HTML entities (including Steam's occasional double-encoded entities
+// like &amp;amp; or &#39;) and normalizes non-breaking spaces.
+func unescapeSteamText(s string) string {
+	if s == "" {
+		return ""
+	}
+	for i := 0; i < 2; i++ {
+		next := html.UnescapeString(s)
+		if next == s {
+			break
+		}
+		s = next
+	}
+	s = strings.ReplaceAll(s, "\u00a0", " ")
+	return strings.TrimSpace(s)
+}
 
 const (
 	storeQueryEndpoint  = "https://api.steampowered.com/IStoreQueryService/Query/v1/"
@@ -59,6 +77,9 @@ func (c *Client) FetchPopularTags(ctx context.Context) ([]Tag, error) {
 	var tags []Tag
 	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
 		return nil, fmt.Errorf("decode tags: %w", err)
+	}
+	for i := range tags {
+		tags[i].Name = unescapeSteamText(tags[i].Name)
 	}
 	return tags, nil
 }

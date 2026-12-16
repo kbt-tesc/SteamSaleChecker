@@ -1,5 +1,7 @@
 # SteamSaleChecker
 
+> Built with **Gemini 4 Neon** (Google Antigravity)
+
 Steam の現在セール中のゲームを **日本円（JPY）・日本語タイトル優先** で一覧表示し、**日本のデベロッパー／海外のデベロッパー** で絞り込める Windows 向けデスクトップアプリ（Go + Fyne）です。
 
 ## 主な機能
@@ -82,6 +84,7 @@ go test -v ./...
 
 ## データソース ＆ ライセンス
 
+- Development: Google Antigravity (**Gemini 4 Neon**) で開発
 - Store / Game metadata: Steam Store API (`store.steampowered.com` / `api.steampowered.com`)
 - Developer country data: [Wikidata](https://www.wikidata.org/) (CC0)
 - License: [MIT License](LICENSE)

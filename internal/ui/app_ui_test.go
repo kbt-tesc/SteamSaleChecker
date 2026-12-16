@@ -4,7 +4,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"steam-sale-checker/internal/config"
 	"steam-sale-checker/internal/jpdev"
@@ -223,5 +227,88 @@ func TestNewAppUIInitializesAndRendersOwnedWishlistFeatures(t *testing.T) {
 
 	if img := appUI.Window().Canvas().Capture(); img == nil || img.Bounds().Empty() {
 		t.Fatal("failed to capture updated UI canvas")
+	}
+
+	// Test 90%+ discount option and Controller / VR criteria mapping + wishlist filtering
+	appUI.discountSelect.SetSelected("90%以上")
+	if got := appUI.selectedMinDiscount(); got != 90 {
+		t.Fatalf("expected 90%% min discount, got %d", got)
+	}
+	appUI.discountSelect.SetSelected("1%以上")
+
+	appUI.allGames[0].Game.ControllerFull = true
+	appUI.allGames[0].Game.ControllerSupported = true
+	appUI.allGames[1].Game.ControllerSupported = true
+	appUI.allGames[1].Game.VRSupported = true
+	appUI.allGames[2].Game.VRSupported = true
+	appUI.allGames[2].Game.VROnly = true
+
+	appUI.viewModeSelect.Selected = viewModeWishlistAll
+	appUI.controllerSelect.SetSelected("フルコントローラー")
+	if appUI.selectedControllerFilter() != steam.ControllerFilterFull || len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 100 {
+		t.Fatalf("expected 1 full-controller game, got %d", len(appUI.filteredGames))
+	}
+	appUI.controllerSelect.SetSelected("コントローラー対応")
+	if appUI.selectedControllerFilter() != steam.ControllerFilterAny || len(appUI.filteredGames) != 2 {
+		t.Fatalf("expected 2 controller-supported games, got %d", len(appUI.filteredGames))
+	}
+	appUI.controllerSelect.SetSelected("すべて")
+
+	appUI.vrSelect.SetSelected("VR対応")
+	if appUI.selectedVRFilter() != steam.VRFilterSupported || len(appUI.filteredGames) != 2 {
+		t.Fatalf("expected 2 VR-supported games, got %d", len(appUI.filteredGames))
+	}
+	appUI.vrSelect.SetSelected("VR専用")
+	if appUI.selectedVRFilter() != steam.VRFilterOnly || len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 300 {
+		t.Fatalf("expected 1 VR-only game, got %d", len(appUI.filteredGames))
+	}
+	appUI.vrSelect.SetSelected("すべて")
+}
+
+func TestFastScrollMultiplier(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+
+	// Compare standard VScroll vs fastVScroll (3x)
+	tall1 := canvas.NewRectangle(nil)
+	tall1.SetMinSize(fyne.NewSize(200, 1200))
+	std := container.NewVScroll(tall1)
+	std.Resize(fyne.NewSize(200, 300))
+
+	tall2 := canvas.NewRectangle(nil)
+	tall2.SetMinSize(fyne.NewSize(200, 1200))
+	fast := newFastVScroll(tall2, 3.0)
+	fast.Resize(fyne.NewSize(200, 300))
+
+	ev := &fyne.ScrollEvent{Scrolled: fyne.Delta{DY: -20}}
+	std.Scrolled(ev)
+	fast.Scrolled(ev)
+
+	if std.Offset.Y <= 0 {
+		t.Fatalf("expected standard scroll to move, got %v", std.Offset.Y)
+	}
+	if fast.Offset.Y != std.Offset.Y*3 {
+		t.Fatalf("expected fastVScroll offset %.1f to be 3x standard %.1f", fast.Offset.Y, std.Offset.Y)
+	}
+
+	// Verify listScrollWrapper multiplies vertical wheel scroll by 3x on widget.List
+	var lst *widget.List
+	lst = widget.NewList(
+		func() int { return 40 },
+		func() fyne.CanvasObject {
+			lbl := widget.NewLabel("item")
+			return newListScrollWrapper(lbl, func() *widget.List { return lst }, 3.0)
+		},
+		func(_ widget.ListItemID, _ fyne.CanvasObject) {},
+	)
+	w := a.NewWindow("scroll-test")
+	w.SetContent(lst)
+	w.Resize(fyne.NewSize(300, 200))
+	lst.Resize(fyne.NewSize(300, 200))
+
+	rowObj := lst.CreateItem().(*listScrollWrapper)
+	rowObj.Scrolled(&fyne.ScrollEvent{Scrolled: fyne.Delta{DY: -25}})
+	if got := lst.GetScrollOffset(); got < 70 || got > 80 {
+		t.Fatalf("expected listScrollWrapper to scroll ~75px (3x25), got %.1f", got)
 	}
 }

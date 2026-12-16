@@ -275,3 +275,73 @@ func (f *flowWrapLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	totalH := y + rowH
 	return fyne.NewSize(usedW, totalH)
 }
+
+const wheelScrollMultiplier float32 = 3.0
+
+// fastVScroll is a vertical scroll container that multiplies mouse wheel scroll speed.
+type fastVScroll struct {
+	container.Scroll
+	multiplier float32
+}
+
+func newFastVScroll(content fyne.CanvasObject, multiplier float32) *fastVScroll {
+	if multiplier <= 0 {
+		multiplier = 1
+	}
+	s := &fastVScroll{
+		Scroll: container.Scroll{
+			Direction: container.ScrollVerticalOnly,
+			Content:   content,
+		},
+		multiplier: multiplier,
+	}
+	s.ExtendBaseWidget(s)
+	return s
+}
+
+func (s *fastVScroll) Scrolled(ev *fyne.ScrollEvent) {
+	if ev == nil {
+		return
+	}
+	scaled := *ev
+	scaled.Scrolled.DY *= s.multiplier
+	s.Scroll.Scrolled(&scaled)
+}
+
+// listScrollWrapper wraps a widget.List row so mouse wheel events over the row
+// scroll the owning list by the configured multiplier without blocking taps or hover.
+type listScrollWrapper struct {
+	widget.BaseWidget
+	content    fyne.CanvasObject
+	getList    func() *widget.List
+	multiplier float32
+}
+
+func newListScrollWrapper(content fyne.CanvasObject, getList func() *widget.List, multiplier float32) *listScrollWrapper {
+	if multiplier <= 0 {
+		multiplier = 1
+	}
+	w := &listScrollWrapper{
+		content:    content,
+		getList:    getList,
+		multiplier: multiplier,
+	}
+	w.ExtendBaseWidget(w)
+	return w
+}
+
+func (w *listScrollWrapper) Scrolled(ev *fyne.ScrollEvent) {
+	if ev == nil || w.getList == nil {
+		return
+	}
+	list := w.getList()
+	if list == nil {
+		return
+	}
+	next := list.GetScrollOffset() - ev.Scrolled.DY*w.multiplier
+	list.ScrollToOffset(next)
+}
+
+func (w *listScrollWrapper) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(w.content)
+}

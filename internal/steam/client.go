@@ -26,6 +26,7 @@ var reSearchAppID = regexp.MustCompile(`data-ds-appid="([0-9,]+)"`)
 // Client talks to Steam Storefront / Web API endpoints.
 type Client struct {
 	httpClient *http.Client
+	priceCache priceHistoryCache
 }
 
 // NewClient creates a Steam API client with sensible timeouts.
@@ -92,6 +93,9 @@ func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*
 			})
 		}
 		filters["tagids_must_match"] = mustMatch
+	}
+	if catFilters := buildCategoryFilters(opts); len(catFilters) > 0 {
+		filters["categoryids_must_match"] = catFilters
 	}
 
 	payload := map[string]any{
@@ -164,6 +168,23 @@ func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*
 	}, nil
 }
 
+func buildCategoryFilters(opts QueryOptions) []map[string]any {
+	var out []map[string]any
+	switch opts.Controller {
+	case ControllerFilterFull:
+		out = append(out, map[string]any{"categoryids": []int{28}})
+	case ControllerFilterAny:
+		out = append(out, map[string]any{"categoryids": []int{28, 18}})
+	}
+	switch opts.VR {
+	case VRFilterSupported:
+		out = append(out, map[string]any{"categoryids": []int{31, 53, 54}})
+	case VRFilterOnly:
+		out = append(out, map[string]any{"categoryids": []int{54}})
+	}
+	return out
+}
+
 func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (*QueryResult, error) {
 	params := url.Values{}
 	params.Set("term", strings.TrimSpace(opts.SearchTerm))
@@ -181,6 +202,15 @@ func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (
 			tagStrs = append(tagStrs, strconv.Itoa(tid))
 		}
 		params.Set("tags", strings.Join(tagStrs, ","))
+	}
+	if opts.Controller == ControllerFilterFull {
+		params.Set("category2", "28")
+	}
+	switch opts.VR {
+	case VRFilterOnly:
+		params.Set("vrsupport", "401")
+	case VRFilterSupported:
+		params.Set("vrsupport", "402")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, storeSearchEndpoint+"?"+params.Encode(), nil)
@@ -234,10 +264,10 @@ func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (
 		return nil, err
 	}
 
-	// Preserve Steam search result relevance ordering and enforce MinDiscountPercent.
+	// Preserve Steam search result relevance ordering and enforce MinDiscountPercent + hardware criteria.
 	byID := make(map[int]GameItem, len(detailed))
 	for _, it := range detailed {
-		if it.DiscountPercent >= opts.MinDiscountPercent {
+		if it.DiscountPercent >= opts.MinDiscountPercent && it.MatchesHardware(opts.Controller, opts.VR) {
 			byID[it.AppID] = it
 		}
 	}
@@ -317,7 +347,15 @@ type storeItemDTO struct {
 		Mac             bool `json:"mac"`
 		SteamOSLinux    bool `json:"steamos_linux"`
 		SteamDeckCompat int  `json:"steam_deck_compat_category"`
+		VRSupport       struct {
+			VRHMD     bool `json:"vrhmd"`
+			VRHMDOnly bool `json:"vrhmd_only"`
+		} `json:"vr_support"`
 	} `json:"platforms"`
+	Categories struct {
+		ControllerCategoryIDs []int `json:"controller_categoryids"`
+		FeatureCategoryIDs    []int `json:"feature_categoryids"`
+	} `json:"categories"`
 	Screenshots struct {
 		AllAges []struct {
 			Filename string `json:"filename"`

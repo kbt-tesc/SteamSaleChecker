@@ -6,17 +6,20 @@ Steam の現在セール中のゲームを **日本円（JPY）・日本語タ�
 
 ## 主な機能
 
-- **Steam セール一覧取得（APIキー不要で動作）**
+- **Steam セール一覧取得 ＆ 過去最安値表示（APIキー不要で動作）**
   - 日本向けの元値・セール価格・値引き率（`% OFF`）・セール終了カウントダウン・レビュー評価を表示
+  - IsThereAnyDeal / Augmented Steam 連携による **Steam 過去最安値・過去最大割引率・記録日** の自動表示（現在価格が過去最安と一致・更新した場合は **`★過去最安`** / **`★最安更新`** バッジ表示）
   - 50 / 100 / 200 / 500 件単位でのページングおよび「+さらに追加」読み込みに対応
+  - 一覧・詳細ペインともにマウスホイール 3 倍速スクロール対応
 - **日本デベロッパー判定 ＆ 根拠表示**
   - 販売元（`publishers`）ではなく **開発元（`developers`）のみ** で判定するため、**日本パブリッシャー × 海外デベロッパー** の作品を誤って日本開発に含めません
   - 4層の判定ロジック（手動補正 → 内蔵辞書 → Wikidata 辞書 → 文字種判定）と、一覧・詳細パネルでの判定根拠・判定ログ表示
   - 詳細パネルからワンクリックで開発元を「日本 / 海外」へ手動補正（`data/overrides.json` に保存）
-- **豊富なフィルター ＆ 検索**
+- **豊富な検索条件 ＆ フィルター**
   - 開発元（すべて / 日本開発のみ / 海外開発のみ / 未判定のみ / 日本＋未判定）
   - 日本語タグ選択（さらに検索欄にタグ名をスペース区切りで入力すると Steam 全400種以上のタグで複数 AND 検索可能）
-  - 最低割引率・価格上限（¥500〜¥5,000以下）・レビュー評価・並び替え
+  - **コントローラー対応**（すべて / フルコントローラー / コントローラー対応）・**VR対応**（すべて / VR対応 / VR専用）の Steam サーバー側検索
+  - 最低割引率（1%〜**90%以上**）・価格上限（¥500〜¥5,000以下）・レビュー評価・並び替え
 - **Steam アカウント連携（任意）**
   - Steam Web API キーと SteamID（またはプロフィールURL／カスタムID）を `data/config.json` にローカル保存
   - **所持済みゲームの除外（「所持済みを隠す」）・「所持済」バッジ表示**
@@ -86,5 +89,6 @@ go test -v ./...
 
 - Development: Google Antigravity (**Gemini 4 Neon**) で開発
 - Store / Game metadata: Steam Store API (`store.steampowered.com` / `api.steampowered.com`)
+- Historical lowest prices: [IsThereAnyDeal](https://isthereanydeal.com/) / Augmented Steam API
 - Developer country data: [Wikidata](https://www.wikidata.org/) (CC0)
 - License: [MIT License](LICENSE)

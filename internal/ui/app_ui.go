@@ -123,6 +123,8 @@ type listRowRefs struct {
 	origPrice     *strikePrice
 	arrowTxt      *canvas.Text
 	finalPrice    *canvas.Text
+	histLowBadge  *badgeBox
+	histLowTxt    *canvas.Text
 	reviewTxt     *canvas.Text
 	originBadge   *badgeBox
 	wishlistBadge *badgeBox
@@ -162,6 +164,7 @@ type AppUI struct {
 	nextFetchOffset int
 	activeSearch    string
 	selectedIdx     int
+	initialLoaded   bool
 
 	// Image cache (URL -> decoded image.Image)
 	imgMu       sync.RWMutex
@@ -178,6 +181,8 @@ type AppUI struct {
 	viewModeSelect    *widget.Select
 	originSelect      *widget.Select
 	tagSelect         *widget.Select
+	controllerSelect  *widget.Select
+	vrSelect          *widget.Select
 	discountSelect    *widget.Select
 	maxPriceSelect    *widget.Select
 	minReviewSelect   *widget.Select
@@ -215,14 +220,18 @@ type AppUI struct {
 	detailTitleSeg   *widget.TextSegment
 	detailMetaRow    *widget.Label
 	detailUserFlags  *widget.Label
-	detailPriceCard  *cardSurface
-	detailDiscount   *badgeBox
-	detailOrigPrice  *strikePrice
-	detailArrow      *canvas.Text
-	detailFinalPrice *canvas.Text
-	detailPriceRow   *fyne.Container
-	detailSaleEnd    *widget.Label
-	detailDeckBadge  *badgeBox
+	detailPriceCard    *cardSurface
+	detailDiscount     *badgeBox
+	detailOrigPrice    *strikePrice
+	detailArrow        *canvas.Text
+	detailFinalPrice   *canvas.Text
+	detailPriceRow     *fyne.Container
+	detailHistLowBadge *badgeBox
+	detailHistLowLabel *widget.Label
+	detailSaleEnd      *widget.Label
+	detailDeckBadge    *badgeBox
+	detailCtrlBadge    *badgeBox
+	detailVRBadge      *badgeBox
 	detailOriginCard *cardSurface
 	detailOrigin     *widget.Label
 	detailDev        *widget.Label
@@ -256,6 +265,9 @@ var (
 	ownedBadgeBg    = color.NRGBA{R: 38, G: 118, B: 132, A: 255}
 	deckVerifiedBg  = color.NRGBA{R: 46, G: 125, B: 50, A: 255}
 	deckPlayableBg  = color.NRGBA{R: 180, G: 120, B: 18, A: 255}
+	hwBadgeBg       = color.NRGBA{R: 54, G: 84, B: 118, A: 255}
+	histLowNewBg    = color.NRGBA{R: 196, G: 112, B: 0, A: 255}
+	histLowMatchBg  = color.NRGBA{R: 22, G: 132, B: 112, A: 255}
 	badgeWhiteFg    = color.NRGBA{R: 250, G: 252, B: 255, A: 255}
 )
 
@@ -431,8 +443,20 @@ func (u *AppUI) buildLayout() {
 	u.tagSelect = widget.NewSelect([]string{"(すべてのタグ)"}, nil)
 	u.tagSelect.SetSelected("(すべてのタグ)")
 
+	u.controllerSelect = widget.NewSelect(
+		[]string{"すべて", "フルコントローラー", "コントローラー対応"},
+		nil,
+	)
+	u.controllerSelect.SetSelected("すべて")
+
+	u.vrSelect = widget.NewSelect(
+		[]string{"すべて", "VR対応", "VR専用"},
+		nil,
+	)
+	u.vrSelect.SetSelected("すべて")
+
 	u.discountSelect = widget.NewSelect(
-		[]string{"1%以上", "20%以上", "30%以上", "50%以上", "70%以上", "80%以上"},
+		[]string{"1%以上", "20%以上", "30%以上", "50%以上", "70%以上", "80%以上", "90%以上"},
 		nil,
 	)
 	u.discountSelect.SetSelected("1%以上")
@@ -510,6 +534,8 @@ func (u *AppUI) buildLayout() {
 		container.NewHBox(widget.NewLabel("表示:"), u.viewModeSelect),
 		container.NewHBox(widget.NewLabel("開発元:"), u.originSelect),
 		container.NewHBox(widget.NewLabel("タグ:"), u.tagSelect),
+		container.NewHBox(widget.NewLabel("コントローラー:"), u.controllerSelect),
+		container.NewHBox(widget.NewLabel("VR:"), u.vrSelect),
 		container.NewHBox(widget.NewLabel("割引:"), u.discountSelect),
 		container.NewHBox(widget.NewLabel("上限:"), u.maxPriceSelect),
 		container.NewHBox(widget.NewLabel("評価:"), u.minReviewSelect),
@@ -569,6 +595,11 @@ func (u *AppUI) buildLayout() {
 			finalPrice.TextSize = 19
 			finalPrice.TextStyle = fyne.TextStyle{Bold: true}
 
+			histLowBadge := newBadgeBox("★最安", 11, histLowMatchBg, badgeWhiteFg, 0)
+			histLowBadge.root.Hide()
+			histLowTxt := canvas.NewText("", u.mutedTextColor())
+			histLowTxt.TextSize = 11
+
 			reviewTxt := canvas.NewText("", u.mutedTextColor())
 			reviewTxt.TextSize = 12
 			reviewTxt.TextStyle = fyne.TextStyle{Bold: true}
@@ -578,6 +609,8 @@ func (u *AppUI) buildLayout() {
 				container.NewCenter(origPrice.root),
 				container.NewCenter(arrowTxt),
 				container.NewCenter(finalPrice),
+				container.NewCenter(histLowBadge.root),
+				container.NewCenter(histLowTxt),
 				layout.NewSpacer(),
 				container.NewCenter(reviewTxt),
 			)
@@ -609,8 +642,9 @@ func (u *AppUI) buildLayout() {
 			cBg, cBorder := u.cardColors()
 			card := newCardSurface(inner, cBg, cBorder, 6, 10)
 			rowRoot := container.New(layout.NewCustomPaddedLayout(3, 3, 4, 6), card.root)
+			rowWrapper := newListScrollWrapper(rowRoot, func() *widget.List { return u.gameList }, wheelScrollMultiplier)
 
-			u.rowRefs[rowRoot] = &listRowRefs{
+			u.rowRefs[rowWrapper] = &listRowRefs{
 				card:          card,
 				thumb:         img,
 				titleRT:       titleRT,
@@ -619,6 +653,8 @@ func (u *AppUI) buildLayout() {
 				origPrice:     origPrice,
 				arrowTxt:      arrowTxt,
 				finalPrice:    finalPrice,
+				histLowBadge:  histLowBadge,
+				histLowTxt:    histLowTxt,
 				reviewTxt:     reviewTxt,
 				originBadge:   originBadge,
 				wishlistBadge: wishlistBadge,
@@ -626,7 +662,7 @@ func (u *AppUI) buildLayout() {
 				devLabel:      devLabel,
 				reasonLabel:   reasonLabel,
 			}
-			return rowRoot
+			return rowWrapper
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if id < 0 || id >= len(u.filteredGames) {
@@ -672,6 +708,29 @@ func (u *AppUI) buildLayout() {
 				refs.arrowTxt.Refresh()
 				refs.finalPrice.Color = muted
 				refs.finalPrice.Refresh()
+			}
+
+			if hist, ok := u.steamCli.CachedPriceHistory(g.AppID); ok && hist != nil && hist.HasData {
+				status := hist.CompareCurrent(g.FinalPriceCents, g.DiscountPercent)
+				switch status {
+				case steam.LowStatusNewRecord:
+					refs.histLowBadge.Set("★最安更新", histLowNewBg, badgeWhiteFg)
+					refs.histLowBadge.root.Show()
+					refs.histLowTxt.Text = fmt.Sprintf("(従来最安 %s/-%d%%)", hist.FormattedLowestPrice(), hist.LowestDiscountPct)
+				case steam.LowStatusMatch:
+					refs.histLowBadge.Set("★過去最安", histLowMatchBg, badgeWhiteFg)
+					refs.histLowBadge.root.Show()
+					refs.histLowTxt.Text = ""
+				default:
+					refs.histLowBadge.root.Hide()
+					refs.histLowTxt.Text = fmt.Sprintf("最安 %s (-%d%%)", hist.FormattedLowestPrice(), hist.LowestDiscountPct)
+				}
+				refs.histLowTxt.Color = muted
+				refs.histLowTxt.Refresh()
+			} else {
+				refs.histLowBadge.root.Hide()
+				refs.histLowTxt.Text = ""
+				refs.histLowTxt.Refresh()
 			}
 
 			if g.ReviewScoreLabel != "" && g.ReviewCount > 0 {
@@ -786,6 +845,10 @@ func (u *AppUI) buildLayout() {
 
 	u.detailDeckBadge = newBadgeBox("", 11, deckVerifiedBg, badgeWhiteFg, 0)
 	u.detailDeckBadge.root.Hide()
+	u.detailCtrlBadge = newBadgeBox("", 11, hwBadgeBg, badgeWhiteFg, 0)
+	u.detailCtrlBadge.root.Hide()
+	u.detailVRBadge = newBadgeBox("", 11, hwBadgeBg, badgeWhiteFg, 0)
+	u.detailVRBadge.root.Hide()
 
 	u.detailDiscount = newBadgeBox("-0%", 22, steamDiscountBg, steamDiscountFg, 86)
 	u.detailOrigPrice = newStrikePrice(16, u.mutedTextColor())
@@ -801,6 +864,12 @@ func (u *AppUI) buildLayout() {
 		container.NewCenter(u.detailArrow),
 		container.NewCenter(u.detailFinalPrice),
 	)
+	u.detailHistLowBadge = newBadgeBox("", 11, histLowMatchBg, badgeWhiteFg, 0)
+	u.detailHistLowBadge.root.Hide()
+	u.detailHistLowLabel = widget.NewLabel("")
+	u.detailHistLowLabel.Wrapping = fyne.TextWrapBreak
+	histLowRow := container.NewBorder(nil, nil, container.NewCenter(u.detailHistLowBadge.root), nil, u.detailHistLowLabel)
+
 	u.detailSaleEnd = widget.NewLabel("")
 	u.detailSaleEnd.Importance = widget.LowImportance
 	u.detailSaleEnd.Wrapping = fyne.TextWrapBreak
@@ -842,7 +911,7 @@ func (u *AppUI) buildLayout() {
 
 	cBg, cBorder := u.cardColors()
 	u.detailPriceCard = newCardSurface(
-		container.NewVBox(u.detailPriceRow, u.detailSaleEnd, actionRow),
+		container.NewVBox(u.detailPriceRow, histLowRow, u.detailSaleEnd, actionRow),
 		cBg, cBorder, 10, 12,
 	)
 	u.detailPriceCard.root.Hide()
@@ -891,8 +960,10 @@ func (u *AppUI) buildLayout() {
 	u.detailDescStatus.Importance = widget.LowImportance
 	u.detailDesc = newJPRichDesc(u.isDark)
 
-	metaStatusLine := container.NewHBox(
+	metaStatusLine := container.New(newFlowWrapLayout(6, 4, 480),
 		container.NewCenter(u.detailDeckBadge.root),
+		container.NewCenter(u.detailCtrlBadge.root),
+		container.NewCenter(u.detailVRBadge.root),
 		u.detailUserFlags,
 	)
 
@@ -914,7 +985,7 @@ func (u *AppUI) buildLayout() {
 			u.detailDesc,
 		),
 	)
-	detailScroll := container.NewVScroll(detailContent)
+	detailScroll := newFastVScroll(detailContent, wheelScrollMultiplier)
 
 	split := container.NewHSplit(leftPane, detailScroll)
 	split.Offset = 0.54
@@ -938,14 +1009,28 @@ func (u *AppUI) buildLayout() {
 	u.tagSelect.OnChanged = func(_ string) {
 		if u.isWishlistMode() {
 			u.applyFiltersAndSort()
-		} else if len(u.allGames) > 0 {
+		} else if u.initialLoaded {
+			go u.fetchCurrentView(0, false)
+		}
+	}
+	u.controllerSelect.OnChanged = func(_ string) {
+		if u.isWishlistMode() {
+			u.applyFiltersAndSort()
+		} else if u.initialLoaded {
+			go u.fetchCurrentView(0, false)
+		}
+	}
+	u.vrSelect.OnChanged = func(_ string) {
+		if u.isWishlistMode() {
+			u.applyFiltersAndSort()
+		} else if u.initialLoaded {
 			go u.fetchCurrentView(0, false)
 		}
 	}
 	u.discountSelect.OnChanged = func(_ string) {
 		if u.isWishlistMode() {
 			u.applyFiltersAndSort()
-		} else if len(u.allGames) > 0 {
+		} else if u.initialLoaded {
 			go u.fetchCurrentView(0, false)
 		}
 	}
@@ -1075,6 +1160,7 @@ func (u *AppUI) initialLoad() {
 		u.syncUserLibrarySilently()
 	}
 
+	u.initialLoaded = true
 	u.fetchCurrentView(0, false)
 }
 
@@ -1296,6 +1382,7 @@ func (u *AppUI) fetchWishlistView(includeNonDiscounted bool) {
 		u.updatePagerControls(false)
 		u.statusLabel.SetText(fmt.Sprintf("ウィッシュリスト更新完了 (%s)", time.Now().Format("15:04:05")))
 	})
+	go u.fetchPriceHistoryAsync(extractAppIDs(classified))
 }
 
 func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
@@ -1315,6 +1402,8 @@ func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
 			Start:              startOffset,
 			Sort:               u.selectedSteamSort(),
 			MinDiscountPercent: u.selectedMinDiscount(),
+			Controller:         u.selectedControllerFilter(),
+			VR:                 u.selectedVRFilter(),
 			APIKey:             u.cfg.APIKey,
 		}
 		tagSet := make(map[int]bool)
@@ -1434,6 +1523,7 @@ func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
 			u.statusLabel.SetText(fmt.Sprintf("更新完了 (%s)", time.Now().Format("15:04:05")))
 		}
 	})
+	go u.fetchPriceHistoryAsync(extractAppIDs(classified))
 }
 
 func (u *AppUI) syncWikidata() {
@@ -1523,6 +1613,8 @@ func (u *AppUI) applyFiltersAndSort() {
 	minDisc := u.selectedMinDiscount()
 	maxPriceYen := u.selectedMaxPriceYen()
 	minReviewPct := u.selectedMinReviewPct()
+	ctrlFilter := u.selectedControllerFilter()
+	vrFilter := u.selectedVRFilter()
 
 	selectedTagID := 0
 	if u.tagSelect != nil {
@@ -1575,6 +1667,9 @@ func (u *AppUI) applyFiltersAndSort() {
 				continue
 			}
 			if selectedTagID > 0 && !containsInt(cg.Game.TagIDs, selectedTagID) {
+				continue
+			}
+			if !cg.Game.MatchesHardware(ctrlFilter, vrFilter) {
 				continue
 			}
 		}
@@ -1970,6 +2065,10 @@ func (u *AppUI) updateDetailPanel() {
 		u.detailMetaRow.SetText("")
 		u.detailUserFlags.SetText("")
 		u.detailDeckBadge.root.Hide()
+		u.detailCtrlBadge.root.Hide()
+		u.detailVRBadge.root.Hide()
+		u.detailHistLowBadge.root.Hide()
+		u.detailHistLowLabel.SetText("")
 		u.setDetailMediaItems(nil)
 		u.detailPriceCard.root.Hide()
 		u.detailOriginCard.root.Hide()
@@ -2027,7 +2126,7 @@ func (u *AppUI) updateDetailPanel() {
 	}
 	u.detailMetaRow.SetText(strings.Join(metaParts, "   |   "))
 
-	// Steam Deck compatibility badge
+	// Steam Deck, Controller, and VR capability badges
 	switch g.SteamDeckCompat {
 	case 3:
 		u.detailDeckBadge.Set("Deck 確認済み", deckVerifiedBg, badgeWhiteFg)
@@ -2037,6 +2136,26 @@ func (u *AppUI) updateDetailPanel() {
 		u.detailDeckBadge.root.Show()
 	default:
 		u.detailDeckBadge.root.Hide()
+	}
+
+	if g.ControllerFull {
+		u.detailCtrlBadge.Set("フルコントローラー", hwBadgeBg, badgeWhiteFg)
+		u.detailCtrlBadge.root.Show()
+	} else if g.ControllerSupported {
+		u.detailCtrlBadge.Set("一部コントローラー", hwBadgeBg, badgeWhiteFg)
+		u.detailCtrlBadge.root.Show()
+	} else {
+		u.detailCtrlBadge.root.Hide()
+	}
+
+	if g.VROnly {
+		u.detailVRBadge.Set("VR専用", hwBadgeBg, badgeWhiteFg)
+		u.detailVRBadge.root.Show()
+	} else if g.VRSupported {
+		u.detailVRBadge.Set("VR対応", hwBadgeBg, badgeWhiteFg)
+		u.detailVRBadge.root.Show()
+	} else {
+		u.detailVRBadge.root.Hide()
 	}
 
 	var flags []string
@@ -2091,6 +2210,10 @@ func (u *AppUI) updateDetailPanel() {
 		}
 	} else {
 		u.detailSaleEnd.SetText("")
+	}
+	u.updateDetailHistoricalLow(g)
+	if _, cached := u.steamCli.CachedPriceHistory(g.AppID); !cached {
+		go u.fetchPriceHistoryAsync([]int{g.AppID})
 	}
 	u.detailPriceCard.root.Show()
 
@@ -2413,6 +2536,105 @@ func (u *AppUI) selectedMinDiscount() int {
 		return 1
 	}
 	return v
+}
+
+func (u *AppUI) selectedControllerFilter() steam.ControllerFilter {
+	if u.controllerSelect == nil {
+		return steam.ControllerFilterAll
+	}
+	switch u.controllerSelect.Selected {
+	case "フルコントローラー":
+		return steam.ControllerFilterFull
+	case "コントローラー対応":
+		return steam.ControllerFilterAny
+	default:
+		return steam.ControllerFilterAll
+	}
+}
+
+func (u *AppUI) selectedVRFilter() steam.VRFilter {
+	if u.vrSelect == nil {
+		return steam.VRFilterAll
+	}
+	switch u.vrSelect.Selected {
+	case "VR対応":
+		return steam.VRFilterSupported
+	case "VR専用":
+		return steam.VRFilterOnly
+	default:
+		return steam.VRFilterAll
+	}
+}
+
+func (u *AppUI) fetchPriceHistoryAsync(appIDs []int) {
+	if len(appIDs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	fetched, err := u.steamCli.FetchPriceHistory(ctx, appIDs)
+	if err != nil && len(fetched) == 0 {
+		fyne.Do(func() {
+			if cg, ok := u.currentSelected(); ok && containsInt(appIDs, cg.Game.AppID) {
+				u.detailHistLowBadge.root.Hide()
+				u.detailHistLowLabel.SetText("過去最安: 取得できませんでした (SteamDBボタンで確認できます)")
+			}
+		})
+		return
+	}
+
+	fyne.Do(func() {
+		u.gameList.Refresh()
+		if cg, ok := u.currentSelected(); ok && cg.Game.AppID == u.detailAppIDShown {
+			u.updateDetailHistoricalLow(cg.Game)
+		}
+	})
+}
+
+func (u *AppUI) updateDetailHistoricalLow(g steam.GameItem) {
+	hist, ok := u.steamCli.CachedPriceHistory(g.AppID)
+	if !ok {
+		u.detailHistLowBadge.root.Hide()
+		u.detailHistLowLabel.SetText("過去最安: 取得中...")
+		return
+	}
+	if hist == nil || !hist.HasData {
+		u.detailHistLowBadge.root.Hide()
+		u.detailHistLowLabel.SetText("過去最安: データなし (SteamDBで確認できます)")
+		return
+	}
+
+	dateStr := hist.RecordedDateLabel()
+	summary := fmt.Sprintf("過去最安: %s (最大 -%d%%", hist.FormattedLowestPrice(), hist.LowestDiscountPct)
+	if dateStr != "" {
+		summary += " / " + dateStr
+	}
+	summary += ")"
+
+	switch hist.CompareCurrent(g.FinalPriceCents, g.DiscountPercent) {
+	case steam.LowStatusNewRecord:
+		u.detailHistLowBadge.Set("★ 過去最安更新!", histLowNewBg, badgeWhiteFg)
+		u.detailHistLowBadge.root.Show()
+		u.detailHistLowLabel.SetText(fmt.Sprintf("今回が過去最安を更新! (従来の最安: %s / 最大 -%d%%)", hist.FormattedLowestPrice(), hist.LowestDiscountPct))
+	case steam.LowStatusMatch:
+		u.detailHistLowBadge.Set("★ 過去最安タイ", histLowMatchBg, badgeWhiteFg)
+		u.detailHistLowBadge.root.Show()
+		u.detailHistLowLabel.SetText(summary)
+	default:
+		u.detailHistLowBadge.root.Hide()
+		u.detailHistLowLabel.SetText(summary)
+	}
+}
+
+func extractAppIDs(games []classifiedGame) []int {
+	ids := make([]int, 0, len(games))
+	for _, cg := range games {
+		if cg.Game.AppID > 0 {
+			ids = append(ids, cg.Game.AppID)
+		}
+	}
+	return ids
 }
 
 func (u *AppUI) selectedFetchCount() int {

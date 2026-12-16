@@ -386,32 +386,52 @@ func convertStoreItem(si storeItemDTO, includeNonDiscounted bool) (GameItem, boo
 		screenshots = append(screenshots, buildScreenshotURL(s.filename))
 	}
 
+	ctrlFull := containsInt(si.Categories.ControllerCategoryIDs, 28)
+	ctrlSupported := ctrlFull || len(si.Categories.ControllerCategoryIDs) > 0
+	vrOnly := si.Platforms.VRSupport.VRHMDOnly || containsInt(si.Categories.FeatureCategoryIDs, 54)
+	vrSupported := vrOnly || si.Platforms.VRSupport.VRHMD ||
+		containsInt(si.Categories.FeatureCategoryIDs, 31) ||
+		containsInt(si.Categories.FeatureCategoryIDs, 53)
+
 	return GameItem{
-		AppID:              si.AppID,
-		Name:               si.Name,
-		ShortDescription:   si.BasicInfo.ShortDescription,
-		Developers:         devs,
-		Publishers:         pubs,
-		TagIDs:             si.TagIDs,
-		OriginalPriceCents: origCents,
-		FinalPriceCents:    finalCents,
-		FormattedOriginal:  si.BestPurchaseOption.FormattedOriginalPrice,
-		FormattedFinal:     si.BestPurchaseOption.FormattedFinalPrice,
-		DiscountPercent:    si.BestPurchaseOption.DiscountPct,
-		DiscountEndUnix:    endUnix,
-		ThumbnailURL:       thumbURL,
-		HeaderURL:          headerURL,
-		Screenshots:        screenshots,
-		StoreURL:           fmt.Sprintf("https://store.steampowered.com/app/%d/?l=japanese&cc=jp", si.AppID),
-		WinSupport:         si.Platforms.Windows,
-		MacSupport:         si.Platforms.Mac,
-		LinuxSupport:       si.Platforms.SteamOSLinux,
-		SteamDeckCompat:    si.Platforms.SteamDeckCompat,
-		ReviewCount:        si.Reviews.SummaryFiltered.ReviewCount,
-		ReviewPercent:      si.Reviews.SummaryFiltered.PercentPositive,
-		ReviewScoreLabel:   si.Reviews.SummaryFiltered.ReviewScoreLabel,
-		ReleaseDateUnix:    si.Release.SteamReleaseDate,
+		AppID:               si.AppID,
+		Name:                si.Name,
+		ShortDescription:    si.BasicInfo.ShortDescription,
+		Developers:          devs,
+		Publishers:          pubs,
+		TagIDs:              si.TagIDs,
+		OriginalPriceCents:  origCents,
+		FinalPriceCents:     finalCents,
+		FormattedOriginal:   si.BestPurchaseOption.FormattedOriginalPrice,
+		FormattedFinal:      si.BestPurchaseOption.FormattedFinalPrice,
+		DiscountPercent:     si.BestPurchaseOption.DiscountPct,
+		DiscountEndUnix:     endUnix,
+		ThumbnailURL:        thumbURL,
+		HeaderURL:           headerURL,
+		Screenshots:         screenshots,
+		StoreURL:            fmt.Sprintf("https://store.steampowered.com/app/%d/?l=japanese&cc=jp", si.AppID),
+		WinSupport:          si.Platforms.Windows,
+		MacSupport:          si.Platforms.Mac,
+		LinuxSupport:        si.Platforms.SteamOSLinux,
+		SteamDeckCompat:     si.Platforms.SteamDeckCompat,
+		ControllerFull:      ctrlFull,
+		ControllerSupported: ctrlSupported,
+		VRSupported:         vrSupported,
+		VROnly:              vrOnly,
+		ReviewCount:         si.Reviews.SummaryFiltered.ReviewCount,
+		ReviewPercent:       si.Reviews.SummaryFiltered.PercentPositive,
+		ReviewScoreLabel:    si.Reviews.SummaryFiltered.ReviewScoreLabel,
+		ReleaseDateUnix:     si.Release.SteamReleaseDate,
 	}, true
+}
+
+func containsInt(list []int, target int) bool {
+	for _, v := range list {
+		if v == target {
+			return true
+		}
+	}
+	return false
 }
 
 func buildScreenshotURL(filename string) string {

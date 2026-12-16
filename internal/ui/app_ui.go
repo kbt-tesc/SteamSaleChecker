@@ -27,6 +27,7 @@ import (
 
 	"steam-sale-checker/internal/config"
 	"steam-sale-checker/internal/jpdev"
+	"steam-sale-checker/internal/showcase"
 	"steam-sale-checker/internal/steam"
 )
 
@@ -115,6 +116,7 @@ func (s *strikePrice) Set(price string, col color.Color) {
 
 // listRowRefs holds typed widget references for each recycled row in the game list.
 type listRowRefs struct {
+	itemIdx       int
 	card          *cardSurface
 	thumb         *canvas.Image
 	titleRT       *widget.RichText
@@ -141,9 +143,12 @@ type AppUI struct {
 	steamCli   *steam.Client
 	classifier *jpdev.Classifier
 
-	// Persisted user configuration
-	configPath string
-	cfg        *config.Config
+	// Persisted user configuration & named showcase lists
+	configPath  string
+	cfg         *config.Config
+	listsPath   string
+	listStore   *showcase.Store
+	showcaseWin *showcaseWindow
 
 	// User library / wishlist state
 	userMu          sync.RWMutex
@@ -195,6 +200,7 @@ type AppUI struct {
 	wishlistOnlyCheck *widget.Check
 	fetchBtn          *widget.Button
 	wikidataBtn       *widget.Button
+	showcaseBtn       *widget.Button
 	accountBtn        *widget.Button
 	themeToggleBtn    *widget.Button
 	statusLabel       *widget.Label
@@ -242,10 +248,11 @@ type AppUI struct {
 	detailDesc       *jpRichDesc
 	lightboxImg      *canvas.Image
 	lightboxURL      string
-	openStoreBtn     *widget.Button
-	openClientBtn    *widget.Button
-	openSteamDBBtn   *widget.Button
-	copyURLBtn       *widget.Button
+	openStoreBtn   *widget.Button
+	openClientBtn  *widget.Button
+	openSteamDBBtn *widget.Button
+	copyURLBtn     *widget.Button
+	addToListBtn   *widget.Button
 	markJPBtn        *widget.Button
 	markForeignBtn   *widget.Button
 	clearMarkBtn     *widget.Button
@@ -279,6 +286,12 @@ func NewAppUI(a fyne.App, dataDir string, th ...*JapaneseTheme) *AppUI {
 		cfg = &config.Config{Theme: "dark"}
 	}
 
+	listsPath := filepath.Join(dataDir, "lists.json")
+	listStore, err := showcase.LoadStore(listsPath)
+	if err != nil || listStore == nil {
+		listStore = &showcase.Store{}
+	}
+
 	var themeObj *JapaneseTheme
 	if len(th) > 0 && th[0] != nil {
 		themeObj = th[0]
@@ -299,6 +312,8 @@ func NewAppUI(a fyne.App, dataDir string, th ...*JapaneseTheme) *AppUI {
 		classifier:    jpdev.NewClassifier(dataDir),
 		configPath:    cfgPath,
 		cfg:           cfg,
+		listsPath:     listsPath,
+		listStore:     listStore,
 		ownedSet:      make(map[int]bool),
 		wishlistSet:   make(map[int]bool),
 		tagNameByID:   make(map[int]string),
@@ -519,6 +534,10 @@ func (u *AppUI) buildLayout() {
 		go u.syncWikidata()
 	})
 
+	u.showcaseBtn = widget.NewButtonWithIcon("まとめ画像", theme.MediaPhotoIcon(), func() {
+		u.openShowcaseWindow()
+	})
+
 	u.accountBtn = widget.NewButtonWithIcon("Steam連携", theme.SettingsIcon(), func() {
 		u.showAccountSettingsDialog()
 	})
@@ -550,6 +569,7 @@ func (u *AppUI) buildLayout() {
 		u.wishlistOnlyCheck,
 		u.fetchBtn,
 		u.wikidataBtn,
+		u.showcaseBtn,
 		u.accountBtn,
 		u.themeToggleBtn,
 	)
@@ -644,7 +664,8 @@ func (u *AppUI) buildLayout() {
 			rowRoot := container.New(layout.NewCustomPaddedLayout(3, 3, 4, 6), card.root)
 			rowWrapper := newListScrollWrapper(rowRoot, func() *widget.List { return u.gameList }, wheelScrollMultiplier)
 
-			u.rowRefs[rowWrapper] = &listRowRefs{
+			refs := &listRowRefs{
+				itemIdx:       -1,
 				card:          card,
 				thumb:         img,
 				titleRT:       titleRT,
@@ -662,6 +683,10 @@ func (u *AppUI) buildLayout() {
 				devLabel:      devLabel,
 				reasonLabel:   reasonLabel,
 			}
+			rowWrapper.onSecondaryTapped = func(ev *fyne.PointEvent) {
+				u.showGameRowContextMenu(refs.itemIdx, ev)
+			}
+			u.rowRefs[rowWrapper] = refs
 			return rowWrapper
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
@@ -672,6 +697,7 @@ func (u *AppUI) buildLayout() {
 			if !ok {
 				return
 			}
+			refs.itemIdx = id
 
 			cBg, cBorder := u.cardColors()
 			refs.card.SetColors(cBg, cBorder)
@@ -904,9 +930,17 @@ func (u *AppUI) buildLayout() {
 	})
 	u.copyURLBtn.Disable()
 
-	actionRow := container.NewGridWithColumns(2,
-		u.openStoreBtn, u.openClientBtn,
-		u.openSteamDBBtn, u.copyURLBtn,
+	u.addToListBtn = widget.NewButtonWithIcon("リストに追加", theme.ContentAddIcon(), func() {
+		u.promptAddSelectedToList()
+	})
+	u.addToListBtn.Disable()
+
+	actionRow := container.NewVBox(
+		container.NewGridWithColumns(2,
+			u.openStoreBtn, u.openClientBtn,
+			u.openSteamDBBtn, u.copyURLBtn,
+		),
+		u.addToListBtn,
 	)
 
 	cBg, cBorder := u.cardColors()
@@ -2082,6 +2116,7 @@ func (u *AppUI) updateDetailPanel() {
 		u.openClientBtn.Disable()
 		u.openSteamDBBtn.Disable()
 		u.copyURLBtn.Disable()
+		u.addToListBtn.Disable()
 		u.markJPBtn.Disable()
 		u.markForeignBtn.Disable()
 		u.clearMarkBtn.Disable()
@@ -2275,6 +2310,7 @@ func (u *AppUI) updateDetailPanel() {
 	u.openClientBtn.Enable()
 	u.openSteamDBBtn.Enable()
 	u.copyURLBtn.Enable()
+	u.addToListBtn.Enable()
 	if len(g.Developers) > 0 {
 		u.markJPBtn.Enable()
 		u.markForeignBtn.Enable()
@@ -2301,11 +2337,12 @@ func (u *AppUI) applyManualOverride(origin jpdev.Origin) {
 }
 
 func (u *AppUI) showAccountSettingsDialog() {
-	apiEntry := widget.NewPasswordEntry()
+	apiEntry := newASCIIEntry(u.window)
+	apiEntry.Password = true
 	apiEntry.SetPlaceHolder("Steam Web API キー (32桁の英数字)")
 	apiEntry.SetText(u.cfg.APIKey)
 
-	steamEntry := newIMEEntry(u.window)
+	steamEntry := newASCIIEntry(u.window)
 	steamEntry.SetPlaceHolder("SteamID64 (17桁) または https://steamcommunity.com/id/...")
 	if u.cfg.SteamInput != "" {
 		steamEntry.SetText(u.cfg.SteamInput)
@@ -2721,7 +2758,302 @@ func (u *AppUI) downloadImage(rawURL string) {
 			u.lightboxImg.Image = img
 			u.lightboxImg.Refresh()
 		}
+		if u.showcaseWin != nil {
+			l := u.showcaseWin.activeList()
+			for _, it := range l.Items {
+				if it.ThumbURL == rawURL {
+					u.showcaseWin.scheduleRender()
+					break
+				}
+			}
+		}
 	})
+}
+
+func (u *AppUI) openShowcaseWindow() {
+	if u.showcaseWin != nil {
+		u.showcaseWin.win.Show()
+		u.showcaseWin.win.RequestFocus()
+		return
+	}
+	u.showcaseWin = newShowcaseWindow(u)
+	u.showcaseWin.win.Show()
+}
+
+// buildShowcaseItemFromGame converts a Steam GameItem into a showcase ListItem,
+// automatically picking its top 2 most-used Japanese tags and status badges.
+func (u *AppUI) buildShowcaseItemFromGame(g steam.GameItem) showcase.ListItem {
+	var topTags [2]string
+	picked := 0
+	for _, tid := range g.TagIDs {
+		if picked >= 2 {
+			break
+		}
+		if name, ok := u.tagNameByID[tid]; ok && strings.TrimSpace(name) != "" {
+			topTags[picked] = name
+			picked++
+		}
+	}
+
+	var badges []string
+	if det, ok := u.steamCli.CachedAppDetails(g.AppID); ok && det != nil && det.SupportsJapanese {
+		badges = append(badges, "日本語対応")
+	}
+	if hist, ok := u.steamCli.CachedPriceHistory(g.AppID); ok && hist != nil && hist.HasData {
+		switch hist.CompareCurrent(g.FinalPriceCents, g.DiscountPercent) {
+		case steam.LowStatusNewRecord:
+			badges = append(badges, "最安更新")
+		case steam.LowStatusMatch:
+			badges = append(badges, "最安値")
+		}
+	}
+	if g.ControllerSupported {
+		badges = append(badges, "コントローラー対応")
+	}
+	if g.VRSupported {
+		badges = append(badges, "VR対応")
+	}
+	if containsInt(g.TagIDs, 493) {
+		badges = append(badges, "早期アクセス")
+	}
+
+	thumb := g.HeaderURL
+	if thumb == "" {
+		thumb = g.ThumbnailURL
+	}
+	origPrice := g.FormattedOriginal
+	salePrice := g.FormattedFinal
+	if g.DiscountPercent <= 0 {
+		origPrice = ""
+	}
+
+	return showcase.ListItem{
+		AppID:           g.AppID,
+		Title:           g.Name,
+		ThumbURL:        thumb,
+		PrimaryTags:     topTags,
+		OriginalPrice:   origPrice,
+		SalePrice:       salePrice,
+		DiscountPercent: g.DiscountPercent,
+		Headline:        "",
+		Body:            strings.TrimSpace(g.ShortDescription),
+		Badges:          badges,
+	}
+}
+
+func (u *AppUI) showGameRowContextMenu(idx int, ev *fyne.PointEvent) {
+	if idx < 0 || idx >= len(u.filteredGames) || u.window == nil || u.window.Canvas() == nil {
+		return
+	}
+	u.gameList.Select(idx)
+	cg := u.filteredGames[idx]
+	g := cg.Game
+
+	menuItems := []*fyne.MenuItem{
+		fyne.NewMenuItem("リストに追加 (見出し・本文を入力 / 新規リスト)...", func() {
+			u.promptAddGameToList(g)
+		}),
+	}
+
+	if u.listStore != nil && len(u.listStore.Lists) > 0 {
+		menuItems = append(menuItems, fyne.NewMenuItemSeparator())
+		for i, l := range u.listStore.Lists {
+			targetIdx := i
+			listName := l.Name
+			menuItems = append(menuItems, fyne.NewMenuItem(fmt.Sprintf("「%s」へすぐ追加", listName), func() {
+				u.quickAddGameToList(g, targetIdx)
+			}))
+		}
+	}
+
+	menuItems = append(menuItems,
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("まとめ画像ウィンドウを開く", func() {
+			u.openShowcaseWindow()
+		}),
+		fyne.NewMenuItem("Steam ストアを開く", func() {
+			u.openExternalURL(g.StoreURL)
+		}),
+		fyne.NewMenuItem("SteamDB (最安履歴) を開く", func() {
+			u.openExternalURL(fmt.Sprintf("https://steamdb.info/app/%d/", g.AppID))
+		}),
+		fyne.NewMenuItem("ストアURLをコピー", func() {
+			u.window.Clipboard().SetContent(g.StoreURL)
+			u.statusLabel.SetText("ストアURLをコピーしました")
+		}),
+	)
+
+	pos := fyne.Position{}
+	if ev != nil {
+		pos = ev.AbsolutePosition
+	}
+	widget.ShowPopUpMenuAtPosition(fyne.NewMenu("", menuItems...), u.window.Canvas(), pos)
+}
+
+func (u *AppUI) quickAddGameToList(g steam.GameItem, targetIdx int) {
+	if u.listStore == nil || targetIdx < 0 || targetIdx >= len(u.listStore.Lists) {
+		return
+	}
+	item := u.buildShowcaseItemFromGame(g)
+	target := u.listStore.Lists[targetIdx]
+	_, replaced := target.AddItem(item)
+	target.UpdatedAt = time.Now()
+	if err := showcase.SaveStore(u.listsPath, u.listStore); err != nil {
+		dialog.ShowError(err, u.window)
+		return
+	}
+	if u.showcaseWin != nil {
+		u.showcaseWin.notifyExternalListChange(targetIdx)
+	}
+	if replaced {
+		u.statusLabel.SetText(fmt.Sprintf("「%s」をリスト「%s」で上書き更新しました (%d件)", g.Name, target.Name, len(target.Items)))
+	} else {
+		u.statusLabel.SetText(fmt.Sprintf("「%s」をリスト「%s」に登録しました (%d件)", g.Name, target.Name, len(target.Items)))
+	}
+}
+
+func (u *AppUI) promptAddSelectedToList() {
+	cg, ok := u.currentSelected()
+	if !ok {
+		return
+	}
+	u.promptAddGameToList(cg.Game)
+}
+
+func (u *AppUI) promptAddGameToList(g steam.GameItem) {
+	item := u.buildShowcaseItemFromGame(g)
+
+	if u.listStore == nil {
+		u.listStore = &showcase.Store{}
+	}
+	if len(u.listStore.Lists) == 0 {
+		u.listStore.Lists = append(u.listStore.Lists, showcase.NewNamedList("おすすめSteamセール"))
+	}
+
+	const createNewOpt = "+ 新しいリストを作成..."
+	options := make([]string, 0, len(u.listStore.Lists)+1)
+	for _, l := range u.listStore.Lists {
+		options = append(options, l.Name)
+	}
+	options = append(options, createNewOpt)
+
+	newNameEntry := newIMEEntry(u.window)
+	newNameEntry.SetPlaceHolder("例: 2026・Steamオータムセール")
+	newNameEntry.Hide()
+
+	dupHintLbl := widget.NewLabel("")
+	dupHintLbl.Wrapping = fyne.TextWrapBreak
+	dupHintLbl.Importance = widget.LowImportance
+
+	updateDupHint := func(sel string) {
+		if sel == createNewOpt {
+			dupHintLbl.SetText("")
+			return
+		}
+		for _, l := range u.listStore.Lists {
+			if l.Name != sel {
+				continue
+			}
+			exists := false
+			for _, it := range l.Items {
+				if it.AppID == item.AppID && item.AppID > 0 {
+					exists = true
+					break
+				}
+			}
+			if exists {
+				if l.AllowDuplicates {
+					dupHintLbl.SetText("※ このリストは重複許可ONのため、別の見出し・紹介文として追加されます。")
+				} else {
+					dupHintLbl.SetText("※ このリストに登録済みです（重複許可OFFのため、既存エントリーを上書き更新します）。")
+				}
+			} else {
+				dupHintLbl.SetText("")
+			}
+			return
+		}
+	}
+
+	listSel := widget.NewSelect(options, func(sel string) {
+		if sel == createNewOpt {
+			newNameEntry.Show()
+		} else {
+			newNameEntry.Hide()
+		}
+		updateDupHint(sel)
+	})
+	listSel.SetSelected(options[0])
+	updateDupHint(options[0])
+
+	headEntry := newIMEEntry(u.window)
+	headEntry.SetPlaceHolder("見出し (後からまとめ画像ウィンドウでも編集できます)")
+
+	bodyEntry := newMultiLineIMEEntry(u.window)
+	bodyEntry.SetMinRowsVisible(3)
+	bodyEntry.SetText(item.Body)
+
+	tagPreview := strings.TrimSpace(item.PrimaryTags[0] + " / " + item.PrimaryTags[1])
+	badgePreview := strings.Join(item.Badges, ", ")
+	if badgePreview == "" {
+		badgePreview = "(なし)"
+	}
+	infoLbl := widget.NewLabel(fmt.Sprintf("自動抽出タグ: %s   |   バッジ: %s", tagPreview, badgePreview))
+	infoLbl.Wrapping = fyne.TextWrapBreak
+	infoLbl.Importance = widget.LowImportance
+
+	formItems := []*widget.FormItem{
+		widget.NewFormItem("追加先リスト", listSel),
+		widget.NewFormItem("新規リスト名", newNameEntry),
+		widget.NewFormItem("見出し (任意)", headEntry),
+		widget.NewFormItem("紹介本文 (任意)", bodyEntry),
+		widget.NewFormItem("", infoLbl),
+		widget.NewFormItem("", dupHintLbl),
+	}
+
+	d := dialog.NewForm("リストに追加: "+g.Name, "追加する", "キャンセル", formItems, func(confirmed bool) {
+		if !confirmed {
+			return
+		}
+		item.Headline = strings.TrimSpace(headEntry.Text)
+		item.Body = strings.TrimSpace(bodyEntry.Text)
+
+		targetIdx := 0
+		if listSel.Selected == createNewOpt {
+			newName := strings.TrimSpace(newNameEntry.Text)
+			if newName == "" {
+				newName = fmt.Sprintf("リスト %d", len(u.listStore.Lists)+1)
+			}
+			nl := showcase.NewNamedList(newName)
+			u.listStore.Lists = append(u.listStore.Lists, nl)
+			targetIdx = len(u.listStore.Lists) - 1
+		} else {
+			for i, l := range u.listStore.Lists {
+				if l.Name == listSel.Selected {
+					targetIdx = i
+					break
+				}
+			}
+		}
+
+		target := u.listStore.Lists[targetIdx]
+		_, replaced := target.AddItem(item)
+		target.UpdatedAt = time.Now()
+		if err := showcase.SaveStore(u.listsPath, u.listStore); err != nil {
+			dialog.ShowError(err, u.window)
+			return
+		}
+
+		if u.showcaseWin != nil {
+			u.showcaseWin.notifyExternalListChange(targetIdx)
+		}
+		if replaced {
+			u.statusLabel.SetText(fmt.Sprintf("「%s」をリスト「%s」で上書き更新しました (%d件)", g.Name, target.Name, len(target.Items)))
+		} else {
+			u.statusLabel.SetText(fmt.Sprintf("「%s」をリスト「%s」に登録しました (%d件)", g.Name, target.Name, len(target.Items)))
+		}
+	}, u.window)
+	d.Resize(fyne.NewSize(540, 380))
+	d.Show()
 }
 
 func makePlaceholderImage(w, h int) image.Image {

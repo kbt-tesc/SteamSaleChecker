@@ -106,6 +106,15 @@ func TestNewAppUIInitializesAndRendersOwnedWishlistFeatures(t *testing.T) {
 	appUI.gameList.UpdateItem(1, rowObj)
 	appUI.gameList.UpdateItem(2, rowObj)
 
+	// Exercise right-click context menu on list row (secondary tap) & quickAddGameToList
+	if wrap, ok := rowObj.(*listScrollWrapper); ok {
+		wrap.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(120, 140)})
+		if len(appUI.Window().Canvas().Overlays().List()) == 0 {
+			t.Fatalf("expected right-click context menu popup on game list row")
+		}
+		appUI.Window().Canvas().Overlays().Top().Hide()
+	}
+
 	appUI.selectedIdx = 1
 	appUI.updateDetailPanel()
 	if len(appUI.detailThumbs) != 3 {
@@ -310,5 +319,84 @@ func TestFastScrollMultiplier(t *testing.T) {
 	rowObj.Scrolled(&fyne.ScrollEvent{Scrolled: fyne.Delta{DY: -25}})
 	if got := lst.GetScrollOffset(); got < 70 || got > 80 {
 		t.Fatalf("expected listScrollWrapper to scroll ~75px (3x25), got %.1f", got)
+	}
+}
+
+func TestShowcaseWindowAndItemExtraction(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	a.Settings().SetTheme(NewJapaneseTheme())
+
+	dataDir := t.TempDir()
+	appUI := NewAppUI(a, dataDir)
+	appUI.tagNameByID = map[int]string{
+		4434: "JRPG",
+		1716: "ローグライク",
+		3964: "ドット絵",
+		493:  "早期アクセス",
+	}
+
+	item := appUI.buildShowcaseItemFromGame(steam.GameItem{
+		AppID:               555,
+		Name:                "テストRPG",
+		TagIDs:              []int{4434, 1716, 3964, 493},
+		FormattedOriginal:   "¥4,000",
+		FormattedFinal:      "¥2,000",
+		DiscountPercent:     50,
+		ShortDescription:    "テストの紹介文です。",
+		ControllerSupported: true,
+		VRSupported:         true,
+	})
+	if item.PrimaryTags[0] != "JRPG" || item.PrimaryTags[1] != "ローグライク" {
+		t.Fatalf("expected top 2 tags [JRPG, ローグライク], got %+v", item.PrimaryTags)
+	}
+	if len(item.Badges) < 3 {
+		t.Fatalf("expected auto badges for controller/VR/early-access, got %v", item.Badges)
+	}
+
+	sw := newShowcaseWindow(appUI)
+	sw.activeList().Items = append(sw.activeList().Items, item)
+	sw.loadActiveListToUI()
+	sw.itemHeadEntry.SetText("注目の新作RPG！")
+	sw.itemBodyEntry.FocusGained()
+	sw.itemBodyEntry.SetText("1行目の紹介文です。\n2行目の紹介文です。")
+	sw.itemBodyEntry.CursorRow = 1
+	sw.itemBodyEntry.CursorColumn = 4
+	sw.itemBodyEntry.TypedRune('あ')
+	sw.itemBodyEntry.FocusLost()
+	sw.applyItemEditsAndPreview()
+	if sw.activeList().Items[0].Headline != "注目の新作RPG！" {
+		t.Fatalf("expected edited headline saved on active list item")
+	}
+	sw.columnsSelect.SetSelected("2列")
+	sw.overflowSelect.SetSelected("内側に収める (インセット)")
+	sw.thumbFitSelect.SetSelected("サムネイル幅に合わせて縮小 (全体表示)")
+	sw.badgePosVSelect.SetSelected("下部")
+	sw.badgePosHSelect.SetSelected("左側")
+	sw.badgeLabelLowEntry.SetText("最安")
+	sw.badgeColorLowEntry.SetText("#E11D48")
+	sw.applyStyleUIToActiveList()
+	if sw.activeList().Style.Columns != 2 || sw.activeList().Style.ThumbFit != "fit_width" || sw.activeList().Style.BadgeStyle.PosV != "bottom" || sw.activeList().Style.BadgeStyle.PosH != "left" || sw.activeList().Style.BadgeStyle.Labels.Lowest != "最安" || sw.activeList().Style.BadgeStyle.Colors.Lowest != "#E11D48" {
+		t.Fatalf("unexpected showcase style after UI edits: %+v", sw.activeList().Style)
+	}
+	if dir := defaultDocumentsDir(); dir == "" {
+		t.Fatalf("expected non-empty defaultDocumentsDir")
+	}
+
+	// Regression test: scroll Tab 1 editor all the way to the bottom, then tap Tab 2 & Tab 3
+	// via real canvas coordinates to ensure scrolled-out widgets never steal tab bar clicks.
+	sw.win.Resize(fyne.NewSize(1400, 800))
+	sw.tab1Scroll.ScrollToBottom()
+	tab2Pos := a.Driver().AbsolutePositionForObject(sw.tabButtons[1])
+	tab2Sz := sw.tabButtons[1].Size()
+	test.TapCanvas(sw.win.Canvas(), fyne.NewPos(tab2Pos.X+tab2Sz.Width/2, tab2Pos.Y+tab2Sz.Height/2))
+	if sw.activeTabIdx != 1 {
+		t.Fatalf("expected tab switch to index 1 after scrolling Tab 1 to bottom, got %d", sw.activeTabIdx)
+	}
+	tab3Pos := a.Driver().AbsolutePositionForObject(sw.tabButtons[2])
+	tab3Sz := sw.tabButtons[2].Size()
+	test.TapCanvas(sw.win.Canvas(), fyne.NewPos(tab3Pos.X+tab3Sz.Width/2, tab3Pos.Y+tab3Sz.Height/2))
+	if sw.activeTabIdx != 2 {
+		t.Fatalf("expected tab switch to index 2 after tapping Tab 3, got %d", sw.activeTabIdx)
 	}
 }

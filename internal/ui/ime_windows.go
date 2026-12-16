@@ -16,14 +16,20 @@ const (
 	cfsForcePosition = 0x0020
 	cfsCandidatePos  = 0x0040
 	cfsExclude       = 0x0080
+
+	imeCModeNative    = 0x0001
+	imeCModeFullShape = 0x0008
+	imeSModePhrase    = 0x0008
 )
 
 var (
-	modImm32                  = syscall.NewLazyDLL("imm32.dll")
-	procImmGetContext         = modImm32.NewProc("ImmGetContext")
-	procImmSetCompositionWin  = modImm32.NewProc("ImmSetCompositionWindow")
-	procImmSetCandidateWin    = modImm32.NewProc("ImmSetCandidateWindow")
-	procImmReleaseContext     = modImm32.NewProc("ImmReleaseContext")
+	modImm32                     = syscall.NewLazyDLL("imm32.dll")
+	procImmGetContext            = modImm32.NewProc("ImmGetContext")
+	procImmSetOpenStatus         = modImm32.NewProc("ImmSetOpenStatus")
+	procImmSetConversionStatus   = modImm32.NewProc("ImmSetConversionStatus")
+	procImmSetCompositionWin     = modImm32.NewProc("ImmSetCompositionWindow")
+	procImmSetCandidateWin       = modImm32.NewProc("ImmSetCandidateWindow")
+	procImmReleaseContext        = modImm32.NewProc("ImmReleaseContext")
 
 	modUser32         = syscall.NewLazyDLL("user32.dll")
 	procGetClientRect = modUser32.NewProc("GetClientRect")
@@ -52,6 +58,36 @@ type candidateForm struct {
 	Style      uint32
 	CurrentPos winPoint
 	Area       winRect
+}
+
+// setWindowIMEMode toggles Windows IME between direct half-width ASCII and Japanese Hiragana input.
+func setWindowIMEMode(w fyne.Window, mode imeInputMode) {
+	if w == nil || mode == imeModeAuto {
+		return
+	}
+	nw, ok := w.(driver.NativeWindow)
+	if !ok {
+		return
+	}
+	nw.RunNative(func(ctx any) {
+		winCtx, ok := ctx.(driver.WindowsWindowContext)
+		if !ok || winCtx.HWND == 0 {
+			return
+		}
+		himc, _, _ := procImmGetContext.Call(winCtx.HWND)
+		if himc == 0 {
+			return
+		}
+		defer procImmReleaseContext.Call(winCtx.HWND, himc)
+
+		switch mode {
+		case imeModeASCII:
+			_, _, _ = procImmSetOpenStatus.Call(himc, 0)
+		case imeModeJapanese:
+			_, _, _ = procImmSetOpenStatus.Call(himc, 1)
+			_, _, _ = procImmSetConversionStatus.Call(himc, uintptr(imeCModeNative|imeCModeFullShape), uintptr(imeSModePhrase))
+		}
+	})
 }
 
 // setWindowIMEPosition moves the Windows IME composition and candidate windows

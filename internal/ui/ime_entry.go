@@ -6,44 +6,89 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
+type imeInputMode int
+
+const (
+	imeModeAuto imeInputMode = iota
+	imeModeJapanese
+	imeModeASCII
+)
+
 // imeEntry wraps widget.Entry to keep the Windows IME composition/candidate window
-// aligned with the entry's text caret position.
+// aligned pixel-accurately with Fyne's Entry.CursorPosition() and automatically switch
+// between Japanese Hiragana and half-width ASCII input modes on focus.
 type imeEntry struct {
 	widget.Entry
-	win fyne.Window
+	win     fyne.Window
+	mode    imeInputMode
+	focused bool
 }
 
 func newIMEEntry(w fyne.Window) *imeEntry {
-	e := &imeEntry{win: w}
+	return newIMEEntryWithMode(w, imeModeJapanese, false)
+}
+
+func newMultiLineIMEEntry(w fyne.Window) *imeEntry {
+	return newIMEEntryWithMode(w, imeModeJapanese, true)
+}
+
+func newASCIIEntry(w fyne.Window) *imeEntry {
+	return newIMEEntryWithMode(w, imeModeASCII, false)
+}
+
+func newIMEEntryWithMode(w fyne.Window, mode imeInputMode, multiLine bool) *imeEntry {
+	e := &imeEntry{
+		win:  w,
+		mode: mode,
+	}
+	if multiLine {
+		e.MultiLine = true
+		e.Wrapping = fyne.TextWrapBreak
+	}
 	e.ExtendBaseWidget(e)
 	e.OnCursorChanged = func() {
-		e.syncIMEPosition()
+		if e.focused {
+			e.syncIMEPosition()
+		}
 	}
 	return e
 }
 
 func (e *imeEntry) FocusGained() {
+	e.focused = true
 	e.Entry.FocusGained()
+	setWindowIMEMode(e.win, e.mode)
 	e.syncIMEPosition()
+}
+
+func (e *imeEntry) FocusLost() {
+	e.focused = false
+	e.Entry.FocusLost()
 }
 
 func (e *imeEntry) Tapped(ev *fyne.PointEvent) {
 	e.Entry.Tapped(ev)
-	e.syncIMEPosition()
+	if e.focused {
+		e.syncIMEPosition()
+	}
 }
 
 func (e *imeEntry) TypedRune(r rune) {
 	e.Entry.TypedRune(r)
-	e.syncIMEPosition()
+	if e.focused {
+		e.syncIMEPosition()
+	}
 }
 
 func (e *imeEntry) TypedKey(ev *fyne.KeyEvent) {
 	e.Entry.TypedKey(ev)
-	e.syncIMEPosition()
+	if e.focused {
+		e.syncIMEPosition()
+	}
 }
 
 func (e *imeEntry) syncIMEPosition() {
-	if e.win == nil {
+	if e.win == nil || !e.focused {
 		return
 	}
 	app := fyne.CurrentApp()
@@ -54,42 +99,46 @@ func (e *imeEntry) syncIMEPosition() {
 	pos := app.Driver().AbsolutePositionForObject(e)
 	sz := e.Size()
 	pad := theme.Padding()
-
-	// Estimate horizontal caret offset from text before the cursor column.
-	runes := []rune(e.Text)
-	col := e.CursorColumn
-	if col < 0 {
-		col = 0
-	}
-	if col > len(runes) {
-		col = len(runes)
-	}
-	prefix := string(runes[:col])
 	textSize := theme.Size(theme.SizeNameText)
-	measuredPrefix := fyne.MeasureText(prefix, textSize, e.TextStyle)
-	prefixWidth := measuredPrefix.Width
 	textHeight := fyne.MeasureText("あ", textSize, e.TextStyle).Height
 	if textHeight <= 0 {
 		textHeight = textSize
 	}
 
-	caretX := pos.X + pad*2 + prefixWidth
-	maxX := pos.X + sz.Width - pad*2
-	if maxX > pos.X && caretX > maxX {
-		caretX = maxX
+	// Use Fyne's exact computed caret position relative to the Entry.
+	cur := e.CursorPosition()
+	if cur.X < pad {
+		cur.X = pad
+	}
+	if sz.Width > pad*2 && cur.X > sz.Width-pad*2 {
+		cur.X = sz.Width - pad*2
 	}
 
-	// Fyne renders single-line Entry text vertically centered inside sz.Height.
-	caretTopY := pos.Y + pad
-	if sz.Height > textHeight {
-		caretTopY = pos.Y + (sz.Height-textHeight)/2 + 1
+	var caretTopY float32
+	var excludeHeight float32
+	if e.MultiLine {
+		relY := cur.Y
+		if relY < pad {
+			relY = pad
+		}
+		maxRelY := sz.Height - textHeight - pad
+		if maxRelY > pad && relY > maxRelY {
+			relY = maxRelY
+		}
+		caretTopY = pos.Y + relY
+		excludeHeight = textHeight + pad
+	} else {
+		// Single-line Entry aligns vertically with CursorPosition().Y or vertical center.
+		relY := cur.Y
+		if sz.Height > textHeight && (relY <= 0 || relY > sz.Height-textHeight) {
+			relY = (sz.Height - textHeight) / 2
+		}
+		caretTopY = pos.Y + relY
+		excludeHeight = (pos.Y + sz.Height) - caretTopY
+		if excludeHeight < textHeight {
+			excludeHeight = textHeight
+		}
 	}
 
-	// Keep the candidate dropdown positioned cleanly below the bottom of the Entry box.
-	excludeHeight := (pos.Y + sz.Height) - caretTopY
-	if excludeHeight < textHeight {
-		excludeHeight = textHeight
-	}
-
-	setWindowIMEPosition(e.win, fyne.NewPos(caretX, caretTopY), excludeHeight)
+	setWindowIMEPosition(e.win, fyne.NewPos(pos.X+cur.X, caretTopY), excludeHeight)
 }

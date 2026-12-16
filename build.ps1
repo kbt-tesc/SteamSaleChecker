@@ -32,5 +32,8 @@ if ($Release) {
     Write-Host "Building $OutFile ..."
     go build -ldflags "-H=windowsgui" -o $OutFile .
 }
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
 
 Write-Host "Build succeeded: $OutFile"

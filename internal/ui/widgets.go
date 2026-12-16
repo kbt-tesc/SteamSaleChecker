@@ -309,12 +309,14 @@ func (s *fastVScroll) Scrolled(ev *fyne.ScrollEvent) {
 }
 
 // listScrollWrapper wraps a widget.List row so mouse wheel events over the row
-// scroll the owning list by the configured multiplier without blocking taps or hover.
+// scroll the owning list by the configured multiplier without blocking taps or hover,
+// and optionally handles right-click (secondary tap) context menus.
 type listScrollWrapper struct {
 	widget.BaseWidget
-	content    fyne.CanvasObject
-	getList    func() *widget.List
-	multiplier float32
+	content           fyne.CanvasObject
+	getList           func() *widget.List
+	multiplier        float32
+	onSecondaryTapped func(*fyne.PointEvent)
 }
 
 func newListScrollWrapper(content fyne.CanvasObject, getList func() *widget.List, multiplier float32) *listScrollWrapper {
@@ -340,6 +342,12 @@ func (w *listScrollWrapper) Scrolled(ev *fyne.ScrollEvent) {
 	}
 	next := list.GetScrollOffset() - ev.Scrolled.DY*w.multiplier
 	list.ScrollToOffset(next)
+}
+
+func (w *listScrollWrapper) TappedSecondary(ev *fyne.PointEvent) {
+	if w.onSecondaryTapped != nil {
+		w.onSecondaryTapped(ev)
+	}
 }
 
 func (w *listScrollWrapper) CreateRenderer() fyne.WidgetRenderer {

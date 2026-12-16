@@ -49,16 +49,25 @@ type MovieItem struct {
 
 // AppDetails holds rich on-demand store page data fetched from store.steampowered.com/api/appdetails.
 type AppDetails struct {
-	AppID       int
-	AboutBlocks []DescBlock
-	Screenshots []ScreenshotItem
-	Movies      []MovieItem
+	AppID            int
+	SupportsJapanese bool
+	AboutBlocks      []DescBlock
+	Screenshots      []ScreenshotItem
+	Movies           []MovieItem
 }
 
 var (
 	detailsCacheMu sync.RWMutex
 	detailsCache   = make(map[int]*AppDetails)
 )
+
+// CachedAppDetails returns cached AppDetails for appID if previously fetched.
+func (c *Client) CachedAppDetails(appID int) (*AppDetails, bool) {
+	detailsCacheMu.RLock()
+	defer detailsCacheMu.RUnlock()
+	d, ok := detailsCache[appID]
+	return d, ok
+}
 
 // FetchAppDetails fetches and caches full Steam store page description, high-res screenshots, and trailers.
 func (c *Client) FetchAppDetails(ctx context.Context, appID int) (*AppDetails, error) {
@@ -97,6 +106,7 @@ func (c *Client) FetchAppDetails(ctx context.Context, appID int) (*AppDetails, e
 			AboutTheGame        string `json:"about_the_game"`
 			DetailedDescription string `json:"detailed_description"`
 			ShortDescription    string `json:"short_description"`
+			SupportedLanguages  string `json:"supported_languages"`
 			Screenshots         []struct {
 				PathThumbnail string `json:"path_thumbnail"`
 				PathFull      string `json:"path_full"`
@@ -164,11 +174,15 @@ func (c *Client) FetchAppDetails(ctx context.Context, appID int) (*AppDetails, e
 		})
 	}
 
+	langLower := strings.ToLower(entry.Data.SupportedLanguages)
+	supportsJP := strings.Contains(entry.Data.SupportedLanguages, "日本語") || strings.Contains(langLower, "japanese")
+
 	details := &AppDetails{
-		AppID:       appID,
-		AboutBlocks: ParseSteamHTMLBlocks(rawHTML),
-		Screenshots: shots,
-		Movies:      movies,
+		AppID:            appID,
+		SupportsJapanese: supportsJP,
+		AboutBlocks:      ParseSteamHTMLBlocks(rawHTML),
+		Screenshots:      shots,
+		Movies:           movies,
 	}
 
 	detailsCacheMu.Lock()

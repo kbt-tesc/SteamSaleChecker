@@ -695,6 +695,11 @@ func (u *AppUI) buildLayout() {
 				devLabel:      devLabel,
 				reasonLabel:   reasonLabel,
 			}
+			rowWrapper.onTapped = func() {
+				if refs.itemIdx >= 0 && refs.itemIdx < len(u.filteredGames) {
+					u.gameList.Select(refs.itemIdx)
+				}
+			}
 			rowWrapper.onSecondaryTapped = func(ev *fyne.PointEvent) {
 				u.showGameRowContextMenu(refs.itemIdx, ev)
 			}

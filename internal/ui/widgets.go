@@ -314,13 +314,16 @@ func (s *fastVScroll) Scrolled(ev *fyne.ScrollEvent) {
 }
 
 // listScrollWrapper wraps a widget.List row so mouse wheel events over the row
-// scroll the owning list by the configured multiplier without blocking taps or hover,
-// and optionally handles right-click (secondary tap) context menus.
+// scroll the owning list by the configured multiplier, and handles both left-click
+// selection (Tapped) and right-click context menus (TappedSecondary).
+// Note: Fyne's click hit-testing matches Tappable and SecondaryTappable in a single pass,
+// so any widget implementing SecondaryTappable MUST also implement Tappable to forward left-clicks.
 type listScrollWrapper struct {
 	widget.BaseWidget
 	content           fyne.CanvasObject
 	getList           func() *widget.List
 	multiplier        float32
+	onTapped          func()
 	onSecondaryTapped func(*fyne.PointEvent)
 }
 
@@ -347,6 +350,12 @@ func (w *listScrollWrapper) Scrolled(ev *fyne.ScrollEvent) {
 	}
 	next := list.GetScrollOffset() - ev.Scrolled.DY*w.multiplier
 	list.ScrollToOffset(next)
+}
+
+func (w *listScrollWrapper) Tapped(_ *fyne.PointEvent) {
+	if w.onTapped != nil {
+		w.onTapped()
+	}
 }
 
 func (w *listScrollWrapper) TappedSecondary(ev *fyne.PointEvent) {

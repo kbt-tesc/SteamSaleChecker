@@ -291,6 +291,10 @@ func (sw *showcaseWindow) buildUI() {
 			}
 			it := items[id]
 			if wrap, ok := obj.(*listScrollWrapper); ok {
+				rowIdx := id
+				wrap.onTapped = func() {
+					sw.itemsList.Select(rowIdx)
+				}
 				if lbl, ok := wrap.content.(*widget.Label); ok {
 					pricePart := it.SalePrice
 					if pricePart == "" {

@@ -109,13 +109,17 @@ func TestNewAppUIInitializesAndRendersOwnedWishlistFeatures(t *testing.T) {
 	appUI.gameList.UpdateItem(1, rowObj)
 	appUI.gameList.UpdateItem(2, rowObj)
 
-	// Exercise right-click context menu on list row (secondary tap) & quickAddGameToList
+	// Exercise left-click selection AND right-click context menu on list row
 	if wrap, ok := rowObj.(*listScrollWrapper); ok {
+		wrap.Tapped(&fyne.PointEvent{})
+		if appUI.selectedIdx != 2 {
+			t.Fatalf("expected left-click on row to select index 2, got %d", appUI.selectedIdx)
+		}
 		wrap.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(120, 140)})
 		if len(appUI.Window().Canvas().Overlays().List()) == 0 {
 			t.Fatalf("expected right-click context menu popup on game list row")
 		}
-		appUI.Window().Canvas().Overlays().Top().Hide()
+		appUI.Window().Canvas().Overlays().Remove(appUI.Window().Canvas().Overlays().Top())
 	}
 
 	appUI.selectedIdx = 1

@@ -72,10 +72,10 @@ type showcaseWindow struct {
 	cardWidthEntry   *imeEntry
 	cardHeightEntry  *imeEntry
 	outerPadEntry    *imeEntry
-	outerBgEntry     *imeEntry
+	outerBgEntry     *colorHexField
 	gridGapXEntry    *imeEntry
 	gridGapYEntry    *imeEntry
-	cardBgEntry      *imeEntry
+	cardBgEntry      *colorHexField
 	cardRadiusEntry  *imeEntry
 	cardShadowCheck  *widget.Check
 	shadowBlurEntry  *imeEntry
@@ -87,34 +87,34 @@ type showcaseWindow struct {
 
 	// Tab 3: Price, Typography & Badge styles
 	origModeSelect *widget.Select
-	origBgEntry    *imeEntry
-	origFgEntry    *imeEntry
+	origBgEntry    *colorHexField
+	origFgEntry    *colorHexField
 	origBoldCheck  *widget.Check
 
 	saleModeSelect *widget.Select
-	saleBgEntry    *imeEntry
-	saleFgEntry    *imeEntry
+	saleBgEntry    *colorHexField
+	saleFgEntry    *colorHexField
 	saleBoldCheck  *widget.Check
 
 	hdrFontSelect  *widget.Select
 	hdrSizeEntry   *imeEntry
 	hdrLineEntry   *imeEntry
-	hdrColorEntry  *imeEntry
+	hdrColorEntry  *colorHexField
 
 	titleFontSelect *widget.Select
 	titleSizeEntry  *imeEntry
 	titleLineEntry  *imeEntry
-	titleColorEntry *imeEntry
+	titleColorEntry *colorHexField
 
 	headFontSelect *widget.Select
 	headSizeEntry  *imeEntry
 	headLineEntry  *imeEntry
-	headColorEntry *imeEntry
+	headColorEntry *colorHexField
 
 	bodyFontSelect *widget.Select
 	bodySizeEntry  *imeEntry
 	bodyLineEntry  *imeEntry
-	bodyColorEntry *imeEntry
+	bodyColorEntry *colorHexField
 
 	badgePosVSelect  *widget.Select
 	badgePosHSelect  *widget.Select
@@ -132,13 +132,13 @@ type showcaseWindow struct {
 	badgeLabelVREntry   *imeEntry
 	badgeLabelEAEntry   *imeEntry
 
-	badgeColorJPEntry     *imeEntry
-	badgeColorLowEntry    *imeEntry
-	badgeColorNewEntry    *imeEntry
-	badgeColorCtrlEntry   *imeEntry
-	badgeColorVREntry     *imeEntry
-	badgeColorEAEntry     *imeEntry
-	badgeColorCustomEntry *imeEntry
+	badgeColorJPEntry     *colorHexField
+	badgeColorLowEntry    *colorHexField
+	badgeColorNewEntry    *colorHexField
+	badgeColorCtrlEntry   *colorHexField
+	badgeColorVREntry     *colorHexField
+	badgeColorEAEntry     *colorHexField
+	badgeColorCustomEntry *colorHexField
 
 	// Right Preview Pane
 	sampleCheck    *widget.Check
@@ -436,8 +436,8 @@ func (sw *showcaseWindow) buildUI() {
 				labeledField("全体のパディング (px):", sw.outerPadEntry),
 			),
 			container.NewGridWithColumns(2,
-				labeledField("全体の背景色 (HEX):", sw.outerBgEntry),
-				labeledField("カードの背景色 (HEX):", sw.cardBgEntry),
+				labeledField("全体の背景色 (HEX):", sw.outerBgEntry.Object()),
+				labeledField("カードの背景色 (HEX):", sw.cardBgEntry.Object()),
 			),
 			container.NewGridWithColumns(2,
 				labeledField("グリッド横 gap (px):", sw.gridGapXEntry),
@@ -529,8 +529,8 @@ func (sw *showcaseWindow) buildUI() {
 				container.NewCenter(sw.origBoldCheck),
 			),
 			container.NewGridWithColumns(2,
-				labeledField("背景色 (基本灰色):", sw.origBgEntry),
-				labeledField("文字色 (基本黒):", sw.origFgEntry),
+				labeledField("背景色 (基本灰色):", sw.origBgEntry.Object()),
+				labeledField("文字色 (基本黒):", sw.origFgEntry.Object()),
 			),
 			widget.NewSeparator(),
 			widget.NewLabelWithStyle("新価格スタイル", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
@@ -539,8 +539,8 @@ func (sw *showcaseWindow) buildUI() {
 				container.NewCenter(sw.saleBoldCheck),
 			),
 			container.NewGridWithColumns(2,
-				labeledField("背景色 (基本緑色):", sw.saleBgEntry),
-				labeledField("文字色 (基本白):", sw.saleFgEntry),
+				labeledField("背景色 (基本緑色):", sw.saleBgEntry.Object()),
+				labeledField("文字色 (基本白):", sw.saleFgEntry.Object()),
 			),
 			widget.NewSeparator(),
 			buildTextStyleSection("シート上部タイトル", sw.hdrFontSelect, sw.hdrSizeEntry, sw.hdrLineEntry, sw.hdrColorEntry),
@@ -568,29 +568,29 @@ func (sw *showcaseWindow) buildUI() {
 			widget.NewLabelWithStyle("ステータスバッジの表示ラベル ＆ 背景色 (HEX)", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			container.NewGridWithColumns(2,
 				labeledField("日本語対応の表記:", sw.badgeLabelJPEntry),
-				labeledField("日本語対応の背景色:", sw.badgeColorJPEntry),
+				labeledField("日本語対応の背景色:", sw.badgeColorJPEntry.Object()),
 			),
 			container.NewGridWithColumns(2,
 				labeledField("最安値の表記 (例: 最安):", sw.badgeLabelLowEntry),
-				labeledField("最安値の背景色:", sw.badgeColorLowEntry),
+				labeledField("最安値の背景色:", sw.badgeColorLowEntry.Object()),
 			),
 			container.NewGridWithColumns(2,
 				labeledField("最安更新の表記:", sw.badgeLabelNewEntry),
-				labeledField("最安更新の背景色:", sw.badgeColorNewEntry),
+				labeledField("最安更新の背景色:", sw.badgeColorNewEntry.Object()),
 			),
 			container.NewGridWithColumns(2,
 				labeledField("コントローラー対応の表記:", sw.badgeLabelCtrlEntry),
-				labeledField("コントローラー対応の背景色:", sw.badgeColorCtrlEntry),
+				labeledField("コントローラー対応の背景色:", sw.badgeColorCtrlEntry.Object()),
 			),
 			container.NewGridWithColumns(2,
 				labeledField("VR対応の表記:", sw.badgeLabelVREntry),
-				labeledField("VR対応の背景色:", sw.badgeColorVREntry),
+				labeledField("VR対応の背景色:", sw.badgeColorVREntry.Object()),
 			),
 			container.NewGridWithColumns(2,
 				labeledField("早期アクセスの表記:", sw.badgeLabelEAEntry),
-				labeledField("早期アクセスの背景色:", sw.badgeColorEAEntry),
+				labeledField("早期アクセスの背景色:", sw.badgeColorEAEntry.Object()),
 			),
-			labeledField("自由追加タグの背景色 (HEX):", sw.badgeColorCustomEntry),
+			labeledField("自由追加タグの背景色 (HEX):", sw.badgeColorCustomEntry.Object()),
 			widget.NewSeparator(),
 			resetStyleBtn,
 		),
@@ -891,10 +891,10 @@ func (sw *showcaseWindow) applyStyleUIToActiveList() {
 	st.CardWidth = parseIntDefault(sw.cardWidthEntry.Text, st.CardWidth)
 	st.CardHeight = parseIntDefault(sw.cardHeightEntry.Text, st.CardHeight)
 	st.OuterPadding = parseIntDefault(sw.outerPadEntry.Text, st.OuterPadding)
-	st.OuterBgColor = strings.TrimSpace(sw.outerBgEntry.Text)
+	st.OuterBgColor = strings.TrimSpace(sw.outerBgEntry.Text())
 	st.GridGapX = parseIntDefault(sw.gridGapXEntry.Text, st.GridGapX)
 	st.GridGapY = parseIntDefault(sw.gridGapYEntry.Text, st.GridGapY)
-	st.CardBgColor = strings.TrimSpace(sw.cardBgEntry.Text)
+	st.CardBgColor = strings.TrimSpace(sw.cardBgEntry.Text())
 	st.CardRadius = parseIntDefault(sw.cardRadiusEntry.Text, st.CardRadius)
 	st.CardShadow = sw.cardShadowCheck.Checked
 	st.CardShadowBlur = parseIntDefault(sw.shadowBlurEntry.Text, st.CardShadowBlur)
@@ -914,14 +914,14 @@ func (sw *showcaseWindow) applyStyleUIToActiveList() {
 
 	st.OrigPriceStyle = showcase.PriceStyle{
 		DisplayMode: labelToPriceMode(sw.origModeSelect.Selected),
-		BgColor:     strings.TrimSpace(sw.origBgEntry.Text),
-		TextColor:   strings.TrimSpace(sw.origFgEntry.Text),
+		BgColor:     strings.TrimSpace(sw.origBgEntry.Text()),
+		TextColor:   strings.TrimSpace(sw.origFgEntry.Text()),
 		Bold:        sw.origBoldCheck.Checked,
 	}
 	st.SalePriceStyle = showcase.PriceStyle{
 		DisplayMode: labelToPriceMode(sw.saleModeSelect.Selected),
-		BgColor:     strings.TrimSpace(sw.saleBgEntry.Text),
-		TextColor:   strings.TrimSpace(sw.saleFgEntry.Text),
+		BgColor:     strings.TrimSpace(sw.saleBgEntry.Text()),
+		TextColor:   strings.TrimSpace(sw.saleFgEntry.Text()),
 		Bold:        sw.saleBoldCheck.Checked,
 	}
 
@@ -956,13 +956,13 @@ func (sw *showcaseWindow) applyStyleUIToActiveList() {
 			EarlyAccess: strings.TrimSpace(sw.badgeLabelEAEntry.Text),
 		},
 		Colors: showcase.BadgeColors{
-			Japanese:    strings.TrimSpace(sw.badgeColorJPEntry.Text),
-			Lowest:      strings.TrimSpace(sw.badgeColorLowEntry.Text),
-			NewLow:      strings.TrimSpace(sw.badgeColorNewEntry.Text),
-			Controller:  strings.TrimSpace(sw.badgeColorCtrlEntry.Text),
-			VR:          strings.TrimSpace(sw.badgeColorVREntry.Text),
-			EarlyAccess: strings.TrimSpace(sw.badgeColorEAEntry.Text),
-			Custom:      strings.TrimSpace(sw.badgeColorCustomEntry.Text),
+			Japanese:    strings.TrimSpace(sw.badgeColorJPEntry.Text()),
+			Lowest:      strings.TrimSpace(sw.badgeColorLowEntry.Text()),
+			NewLow:      strings.TrimSpace(sw.badgeColorNewEntry.Text()),
+			Controller:  strings.TrimSpace(sw.badgeColorCtrlEntry.Text()),
+			VR:          strings.TrimSpace(sw.badgeColorVREntry.Text()),
+			EarlyAccess: strings.TrimSpace(sw.badgeColorEAEntry.Text()),
+			Custom:      strings.TrimSpace(sw.badgeColorCustomEntry.Text()),
 		},
 	}
 
@@ -1272,18 +1272,15 @@ func newNumEntry(w fyne.Window, onChange func()) *imeEntry {
 	return e
 }
 
-func newHexEntry(w fyne.Window, onChange func()) *imeEntry {
-	e := newASCIIEntry(w)
-	e.SetPlaceHolder("#RRGGBB")
-	e.OnChanged = func(_ string) { onChange() }
-	return e
+func newHexEntry(w fyne.Window, onChange func()) *colorHexField {
+	return newColorHexField(w, onChange)
 }
 
 func labeledField(label string, obj fyne.CanvasObject) fyne.CanvasObject {
 	return container.NewVBox(widget.NewLabel(label), obj)
 }
 
-func newTextStyleControls(w fyne.Window, fontOptions []string, onChange func()) (*widget.Select, *imeEntry, *imeEntry, *imeEntry) {
+func newTextStyleControls(w fyne.Window, fontOptions []string, onChange func()) (*widget.Select, *imeEntry, *imeEntry, *colorHexField) {
 	fs := widget.NewSelect(fontOptions, func(_ string) { onChange() })
 	sz := newNumEntry(w, onChange)
 	lh := newNumEntry(w, onChange)
@@ -1291,12 +1288,12 @@ func newTextStyleControls(w fyne.Window, fontOptions []string, onChange func()) 
 	return fs, sz, lh, col
 }
 
-func buildTextStyleSection(title string, fs *widget.Select, sz, lh, col *imeEntry) fyne.CanvasObject {
+func buildTextStyleSection(title string, fs *widget.Select, sz, lh *imeEntry, col *colorHexField) fyne.CanvasObject {
 	return container.NewVBox(
 		widget.NewLabelWithStyle(title+" の文字スタイル", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		container.NewGridWithColumns(2,
 			labeledField("フォント:", fs),
-			labeledField("文字色 (HEX):", col),
+			labeledField("文字色 (HEX):", col.Object()),
 		),
 		container.NewGridWithColumns(2,
 			labeledField("フォントサイズ (px):", sz),
@@ -1305,19 +1302,19 @@ func buildTextStyleSection(title string, fs *widget.Select, sz, lh, col *imeEntr
 	)
 }
 
-func setTextStyleControls(ts showcase.TextStyle, fs *widget.Select, sz, lh, col *imeEntry) {
+func setTextStyleControls(ts showcase.TextStyle, fs *widget.Select, sz, lh *imeEntry, col *colorHexField) {
 	selectOrFirst(fs, ts.FontName)
 	sz.SetText(formatFloat(ts.FontSize))
 	lh.SetText(formatFloat(ts.LineHeight))
 	col.SetText(ts.Color)
 }
 
-func readTextStyleControls(cur showcase.TextStyle, fs *widget.Select, sz, lh, col *imeEntry) showcase.TextStyle {
+func readTextStyleControls(cur showcase.TextStyle, fs *widget.Select, sz, lh *imeEntry, col *colorHexField) showcase.TextStyle {
 	return showcase.TextStyle{
 		FontName:   fs.Selected,
 		FontSize:   parseFloatDefault(sz.Text, cur.FontSize),
 		LineHeight: parseFloatDefault(lh.Text, cur.LineHeight),
-		Color:      strings.TrimSpace(col.Text),
+		Color:      strings.TrimSpace(col.Text()),
 	}
 }
 

@@ -1,12 +1,16 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
+	"strconv"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 )
@@ -352,4 +356,130 @@ func (w *listScrollWrapper) TappedSecondary(ev *fyne.PointEvent) {
 
 func (w *listScrollWrapper) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(w.content)
+}
+
+// colorSwatchButton is a clickable rounded color preview square that opens a color picker.
+type colorSwatchButton struct {
+	widget.BaseWidget
+	rect     *canvas.Rectangle
+	onTapped func()
+}
+
+func newColorSwatchButton(initial color.Color, onTapped func()) *colorSwatchButton {
+	r := canvas.NewRectangle(initial)
+	r.CornerRadius = 5
+	r.StrokeWidth = 1.5
+	r.StrokeColor = color.NRGBA{R: 160, G: 176, B: 192, A: 200}
+	r.SetMinSize(fyne.NewSize(32, 32))
+
+	b := &colorSwatchButton{
+		rect:     r,
+		onTapped: onTapped,
+	}
+	b.ExtendBaseWidget(b)
+	return b
+}
+
+func (b *colorSwatchButton) SetColor(c color.Color) {
+	b.rect.FillColor = c
+	b.rect.Refresh()
+}
+
+func (b *colorSwatchButton) Tapped(_ *fyne.PointEvent) {
+	if b.onTapped != nil {
+		b.onTapped()
+	}
+}
+
+func (b *colorSwatchButton) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(b.rect)
+}
+
+// colorHexField pairs a half-width ASCII HEX input with a live clickable color picker swatch.
+type colorHexField struct {
+	entry  *imeEntry
+	swatch *colorSwatchButton
+	root   *fyne.Container
+}
+
+func newColorHexField(w fyne.Window, onChange func()) *colorHexField {
+	f := &colorHexField{
+		entry: newASCIIEntry(w),
+	}
+	f.entry.SetPlaceHolder("#RRGGBB")
+
+	f.swatch = newColorSwatchButton(color.NRGBA{R: 60, G: 72, B: 88, A: 255}, func() {
+		curCol := parseUIHexColor(f.entry.Text, color.NRGBA{R: 76, G: 107, B: 34, A: 255})
+		picker := dialog.NewColorPicker("カラー選択", "色を選択してください", func(c color.Color) {
+			if c == nil {
+				return
+			}
+			n := color.NRGBAModel.Convert(c).(color.NRGBA)
+			hex := fmt.Sprintf("#%02X%02X%02X", n.R, n.G, n.B)
+			f.SetText(hex)
+		}, w)
+		picker.Advanced = true
+		picker.SetColor(curCol)
+		picker.Show()
+	})
+
+	f.entry.OnChanged = func(s string) {
+		f.syncSwatch(s)
+		if onChange != nil {
+			onChange()
+		}
+	}
+
+	f.root = container.NewBorder(nil, nil, nil, f.swatch, f.entry)
+	return f
+}
+
+func (f *colorHexField) syncSwatch(raw string) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "transparent" || trimmed == "none" {
+		f.swatch.SetColor(color.Transparent)
+		return
+	}
+	f.swatch.SetColor(parseUIHexColor(raw, color.NRGBA{R: 60, G: 72, B: 88, A: 255}))
+}
+
+func (f *colorHexField) Text() string {
+	return f.entry.Text
+}
+
+func (f *colorHexField) SetText(s string) {
+	f.entry.SetText(s)
+	f.syncSwatch(s)
+}
+
+func (f *colorHexField) Object() fyne.CanvasObject {
+	return f.root
+}
+
+func parseUIHexColor(raw string, fallback color.NRGBA) color.NRGBA {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+	if len(s) == 3 {
+		s = fmt.Sprintf("%c%c%c%c%c%c", s[0], s[0], s[1], s[1], s[2], s[2])
+	}
+	if len(s) != 6 && len(s) != 8 {
+		return fallback
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return fallback
+	}
+	if len(s) == 6 {
+		return color.NRGBA{
+			R: uint8((v >> 16) & 0xFF),
+			G: uint8((v >> 8) & 0xFF),
+			B: uint8(v & 0xFF),
+			A: 255,
+		}
+	}
+	return color.NRGBA{
+		R: uint8((v >> 24) & 0xFF),
+		G: uint8((v >> 16) & 0xFF),
+		B: uint8((v >> 8) & 0xFF),
+		A: uint8(v & 0xFF),
+	}
 }

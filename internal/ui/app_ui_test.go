@@ -375,6 +375,11 @@ func TestShowcaseWindowAndItemExtraction(t *testing.T) {
 	sw.badgePosHSelect.SetSelected("左側")
 	sw.badgeLabelLowEntry.SetText("最安")
 	sw.badgeColorLowEntry.SetText("#E11D48")
+	sw.badgeColorLowEntry.swatch.Tapped(&fyne.PointEvent{})
+	if len(sw.win.Canvas().Overlays().List()) == 0 {
+		t.Fatalf("expected color picker dialog overlay when tapping color swatch")
+	}
+	sw.win.Canvas().Overlays().Remove(sw.win.Canvas().Overlays().Top())
 	sw.applyStyleUIToActiveList()
 	if sw.activeList().Style.Columns != 2 || sw.activeList().Style.ThumbFit != "fit_width" || sw.activeList().Style.BadgeStyle.PosV != "bottom" || sw.activeList().Style.BadgeStyle.PosH != "left" || sw.activeList().Style.BadgeStyle.Labels.Lowest != "最安" || sw.activeList().Style.BadgeStyle.Colors.Lowest != "#E11D48" {
 		t.Fatalf("unexpected showcase style after UI edits: %+v", sw.activeList().Style)

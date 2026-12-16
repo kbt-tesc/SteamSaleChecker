@@ -252,6 +252,9 @@ type AppUI struct {
 	openClientBtn  *widget.Button
 	openSteamDBBtn *widget.Button
 	copyURLBtn     *widget.Button
+	copyTitleBtn   *widget.Button
+	copyDevBtn     *widget.Button
+	copyPubBtn     *widget.Button
 	addToListBtn   *widget.Button
 	markJPBtn        *widget.Button
 	markForeignBtn   *widget.Button
@@ -924,23 +927,28 @@ func (u *AppUI) buildLayout() {
 
 	u.copyURLBtn = widget.NewButtonWithIcon("URLコピー", theme.ContentCopyIcon(), func() {
 		if cg, ok := u.currentSelected(); ok {
-			u.window.Clipboard().SetContent(cg.Game.StoreURL)
+			u.fyneApp.Clipboard().SetContent(cg.Game.StoreURL)
 			u.statusLabel.SetText("ストアURLをコピーしました")
 		}
 	})
 	u.copyURLBtn.Disable()
+
+	u.copyTitleBtn = widget.NewButtonWithIcon("ゲーム名をコピー", theme.ContentCopyIcon(), func() {
+		if cg, ok := u.currentSelected(); ok {
+			u.copyGameTitle(cg.Game)
+		}
+	})
+	u.copyTitleBtn.Disable()
 
 	u.addToListBtn = widget.NewButtonWithIcon("リストに追加", theme.ContentAddIcon(), func() {
 		u.promptAddSelectedToList()
 	})
 	u.addToListBtn.Disable()
 
-	actionRow := container.NewVBox(
-		container.NewGridWithColumns(2,
-			u.openStoreBtn, u.openClientBtn,
-			u.openSteamDBBtn, u.copyURLBtn,
-		),
-		u.addToListBtn,
+	actionRow := container.NewGridWithColumns(2,
+		u.openStoreBtn, u.openClientBtn,
+		u.openSteamDBBtn, u.copyURLBtn,
+		u.copyTitleBtn, u.addToListBtn,
 	)
 
 	cBg, cBorder := u.cardColors()
@@ -963,6 +971,20 @@ func (u *AppUI) buildLayout() {
 	u.detailPub = widget.NewLabel("")
 	u.detailPub.Wrapping = fyne.TextWrapBreak
 
+	u.copyDevBtn = widget.NewButtonWithIcon("デベロッパー名をコピー", theme.ContentCopyIcon(), func() {
+		if cg, ok := u.currentSelected(); ok {
+			u.copyDevelopers(cg.Game)
+		}
+	})
+	u.copyDevBtn.Disable()
+
+	u.copyPubBtn = widget.NewButtonWithIcon("パブリッシャー名をコピー", theme.ContentCopyIcon(), func() {
+		if cg, ok := u.currentSelected(); ok {
+			u.copyPublishers(cg.Game)
+		}
+	})
+	u.copyPubBtn.Disable()
+
 	u.markJPBtn = widget.NewButton("日本に登録", func() {
 		u.applyManualOverride(jpdev.OriginJP)
 	})
@@ -981,6 +1003,7 @@ func (u *AppUI) buildLayout() {
 			u.detailOrigin,
 			u.detailDev,
 			u.detailPub,
+			container.NewGridWithColumns(2, u.copyDevBtn, u.copyPubBtn),
 			widget.NewLabelWithStyle("デベロッパー判定の手動補正 (ローカル保存):", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			container.NewHBox(u.markJPBtn, u.markForeignBtn, u.clearMarkBtn),
 		),
@@ -2116,6 +2139,9 @@ func (u *AppUI) updateDetailPanel() {
 		u.openClientBtn.Disable()
 		u.openSteamDBBtn.Disable()
 		u.copyURLBtn.Disable()
+		u.copyTitleBtn.Disable()
+		u.copyDevBtn.Disable()
+		u.copyPubBtn.Disable()
 		u.addToListBtn.Disable()
 		u.markJPBtn.Disable()
 		u.markForeignBtn.Disable()
@@ -2310,15 +2336,23 @@ func (u *AppUI) updateDetailPanel() {
 	u.openClientBtn.Enable()
 	u.openSteamDBBtn.Enable()
 	u.copyURLBtn.Enable()
+	u.copyTitleBtn.Enable()
 	u.addToListBtn.Enable()
 	if len(g.Developers) > 0 {
+		u.copyDevBtn.Enable()
 		u.markJPBtn.Enable()
 		u.markForeignBtn.Enable()
 		u.clearMarkBtn.Enable()
 	} else {
+		u.copyDevBtn.Disable()
 		u.markJPBtn.Disable()
 		u.markForeignBtn.Disable()
 		u.clearMarkBtn.Disable()
+	}
+	if len(g.Publishers) > 0 {
+		u.copyPubBtn.Enable()
+	} else {
+		u.copyPubBtn.Disable()
 	}
 }
 
@@ -2877,17 +2911,59 @@ func (u *AppUI) showGameRowContextMenu(idx int, ev *fyne.PointEvent) {
 		fyne.NewMenuItem("SteamDB (最安履歴) を開く", func() {
 			u.openExternalURL(fmt.Sprintf("https://steamdb.info/app/%d/", g.AppID))
 		}),
+		fyne.NewMenuItem("ゲーム名をコピー", func() {
+			u.copyGameTitle(g)
+		}),
 		fyne.NewMenuItem("ストアURLをコピー", func() {
-			u.window.Clipboard().SetContent(g.StoreURL)
+			u.fyneApp.Clipboard().SetContent(g.StoreURL)
 			u.statusLabel.SetText("ストアURLをコピーしました")
 		}),
 	)
+
+	copyDevItem := fyne.NewMenuItem("デベロッパー名をコピー", func() {
+		u.copyDevelopers(g)
+	})
+	copyDevItem.Disabled = len(g.Developers) == 0
+	copyPubItem := fyne.NewMenuItem("パブリッシャー名をコピー", func() {
+		u.copyPublishers(g)
+	})
+	copyPubItem.Disabled = len(g.Publishers) == 0
+	menuItems = append(menuItems, copyDevItem, copyPubItem)
 
 	pos := fyne.Position{}
 	if ev != nil {
 		pos = ev.AbsolutePosition
 	}
 	widget.ShowPopUpMenuAtPosition(fyne.NewMenu("", menuItems...), u.window.Canvas(), pos)
+}
+
+func (u *AppUI) copyGameTitle(g steam.GameItem) {
+	if strings.TrimSpace(g.Name) == "" {
+		u.statusLabel.SetText("ゲーム名がありません")
+		return
+	}
+	u.fyneApp.Clipboard().SetContent(g.Name)
+	u.statusLabel.SetText("ゲーム名をコピーしました: " + g.Name)
+}
+
+func (u *AppUI) copyDevelopers(g steam.GameItem) {
+	if len(g.Developers) == 0 {
+		u.statusLabel.SetText("デベロッパー情報がありません")
+		return
+	}
+	text := strings.Join(g.Developers, ", ")
+	u.fyneApp.Clipboard().SetContent(text)
+	u.statusLabel.SetText("デベロッパー名をコピーしました: " + text)
+}
+
+func (u *AppUI) copyPublishers(g steam.GameItem) {
+	if len(g.Publishers) == 0 {
+		u.statusLabel.SetText("パブリッシャー情報がありません")
+		return
+	}
+	text := strings.Join(g.Publishers, ", ")
+	u.fyneApp.Clipboard().SetContent(text)
+	u.statusLabel.SetText("パブリッシャー名をコピーしました: " + text)
 }
 
 func (u *AppUI) quickAddGameToList(g steam.GameItem, targetIdx int) {

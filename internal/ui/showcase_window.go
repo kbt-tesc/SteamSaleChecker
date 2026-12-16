@@ -409,14 +409,15 @@ func (sw *showcaseWindow) buildUI() {
 	sw.sheetTitleEntry.SetPlaceHolder("画像上部のタイトル (空欄ならリスト名を使用)")
 	sw.sheetTitleEntry.OnChanged = func(_ string) { onStyleChange() }
 
+	defStyle := showcase.DefaultSheetStyle()
 	sw.columnsSelect = widget.NewSelect([]string{"1列", "2列", "3列", "4列", "5列", "6列"}, func(_ string) { onStyleChange() })
 	sw.cardWidthEntry = newNumEntry(sw.win, onStyleChange)
 	sw.cardHeightEntry = newNumEntry(sw.win, onStyleChange)
 	sw.outerPadEntry = newNumEntry(sw.win, onStyleChange)
-	sw.outerBgEntry = newHexEntry(sw.win, onStyleChange)
+	sw.outerBgEntry = newHexEntry(sw.win, defStyle.OuterBgColor, onStyleChange)
 	sw.gridGapXEntry = newNumEntry(sw.win, onStyleChange)
 	sw.gridGapYEntry = newNumEntry(sw.win, onStyleChange)
-	sw.cardBgEntry = newHexEntry(sw.win, onStyleChange)
+	sw.cardBgEntry = newHexEntry(sw.win, defStyle.CardBgColor, onStyleChange)
 	sw.cardRadiusEntry = newNumEntry(sw.win, onStyleChange)
 	sw.cardShadowCheck = widget.NewCheck("カードのシャドウを表示", func(_ bool) { onStyleChange() })
 	sw.shadowBlurEntry = newNumEntry(sw.win, onStyleChange)
@@ -471,19 +472,19 @@ func (sw *showcaseWindow) buildUI() {
 	// === Tab 3: Price, Typography & Status Badge Styles ===
 	priceModeOpts := []string{"そのまま", "斜線", "取り消し線"}
 	sw.origModeSelect = widget.NewSelect(priceModeOpts, func(_ string) { onStyleChange() })
-	sw.origBgEntry = newHexEntry(sw.win, onStyleChange)
-	sw.origFgEntry = newHexEntry(sw.win, onStyleChange)
+	sw.origBgEntry = newHexEntry(sw.win, defStyle.OrigPriceStyle.BgColor, onStyleChange)
+	sw.origFgEntry = newHexEntry(sw.win, defStyle.OrigPriceStyle.TextColor, onStyleChange)
 	sw.origBoldCheck = widget.NewCheck("太字", func(_ bool) { onStyleChange() })
 
 	sw.saleModeSelect = widget.NewSelect(priceModeOpts, func(_ string) { onStyleChange() })
-	sw.saleBgEntry = newHexEntry(sw.win, onStyleChange)
-	sw.saleFgEntry = newHexEntry(sw.win, onStyleChange)
+	sw.saleBgEntry = newHexEntry(sw.win, defStyle.SalePriceStyle.BgColor, onStyleChange)
+	sw.saleFgEntry = newHexEntry(sw.win, defStyle.SalePriceStyle.TextColor, onStyleChange)
 	sw.saleBoldCheck = widget.NewCheck("太字", func(_ bool) { onStyleChange() })
 
-	sw.hdrFontSelect, sw.hdrSizeEntry, sw.hdrLineEntry, sw.hdrColorEntry = newTextStyleControls(sw.win, fontOptions, onStyleChange)
-	sw.titleFontSelect, sw.titleSizeEntry, sw.titleLineEntry, sw.titleColorEntry = newTextStyleControls(sw.win, fontOptions, onStyleChange)
-	sw.headFontSelect, sw.headSizeEntry, sw.headLineEntry, sw.headColorEntry = newTextStyleControls(sw.win, fontOptions, onStyleChange)
-	sw.bodyFontSelect, sw.bodySizeEntry, sw.bodyLineEntry, sw.bodyColorEntry = newTextStyleControls(sw.win, fontOptions, onStyleChange)
+	sw.hdrFontSelect, sw.hdrSizeEntry, sw.hdrLineEntry, sw.hdrColorEntry = newTextStyleControls(sw.win, fontOptions, defStyle.HeaderStyle.Color, onStyleChange)
+	sw.titleFontSelect, sw.titleSizeEntry, sw.titleLineEntry, sw.titleColorEntry = newTextStyleControls(sw.win, fontOptions, defStyle.TitleStyle.Color, onStyleChange)
+	sw.headFontSelect, sw.headSizeEntry, sw.headLineEntry, sw.headColorEntry = newTextStyleControls(sw.win, fontOptions, defStyle.HeadingStyle.Color, onStyleChange)
+	sw.bodyFontSelect, sw.bodySizeEntry, sw.bodyLineEntry, sw.bodyColorEntry = newTextStyleControls(sw.win, fontOptions, defStyle.BodyStyle.Color, onStyleChange)
 
 	sw.badgePosVSelect = widget.NewSelect([]string{"上部", "下部"}, func(_ string) { onStyleChange() })
 	sw.badgePosHSelect = widget.NewSelect([]string{"左側", "右側"}, func(_ string) { onStyleChange() })
@@ -507,13 +508,13 @@ func (sw *showcaseWindow) buildUI() {
 	sw.badgeLabelVREntry = newBadgeLabelEntry("VR対応 (例: VR)")
 	sw.badgeLabelEAEntry = newBadgeLabelEntry("早期アクセス (例: EA)")
 
-	sw.badgeColorJPEntry = newHexEntry(sw.win, onStyleChange)
-	sw.badgeColorLowEntry = newHexEntry(sw.win, onStyleChange)
-	sw.badgeColorNewEntry = newHexEntry(sw.win, onStyleChange)
-	sw.badgeColorCtrlEntry = newHexEntry(sw.win, onStyleChange)
-	sw.badgeColorVREntry = newHexEntry(sw.win, onStyleChange)
-	sw.badgeColorEAEntry = newHexEntry(sw.win, onStyleChange)
-	sw.badgeColorCustomEntry = newHexEntry(sw.win, onStyleChange)
+	sw.badgeColorJPEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.Japanese, onStyleChange)
+	sw.badgeColorLowEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.Lowest, onStyleChange)
+	sw.badgeColorNewEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.NewLow, onStyleChange)
+	sw.badgeColorCtrlEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.Controller, onStyleChange)
+	sw.badgeColorVREntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.VR, onStyleChange)
+	sw.badgeColorEAEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.EarlyAccess, onStyleChange)
+	sw.badgeColorCustomEntry = newHexEntry(sw.win, defStyle.BadgeStyle.Colors.Custom, onStyleChange)
 
 	resetStyleBtn := widget.NewButton("スタイルを初期値に戻す", func() {
 		sw.activeList().Style = showcase.DefaultSheetStyle()
@@ -1272,19 +1273,19 @@ func newNumEntry(w fyne.Window, onChange func()) *imeEntry {
 	return e
 }
 
-func newHexEntry(w fyne.Window, onChange func()) *colorHexField {
-	return newColorHexField(w, onChange)
+func newHexEntry(w fyne.Window, defaultHex string, onChange func()) *colorHexField {
+	return newColorHexField(w, defaultHex, onChange)
 }
 
 func labeledField(label string, obj fyne.CanvasObject) fyne.CanvasObject {
 	return container.NewVBox(widget.NewLabel(label), obj)
 }
 
-func newTextStyleControls(w fyne.Window, fontOptions []string, onChange func()) (*widget.Select, *imeEntry, *imeEntry, *colorHexField) {
+func newTextStyleControls(w fyne.Window, fontOptions []string, defaultColor string, onChange func()) (*widget.Select, *imeEntry, *imeEntry, *colorHexField) {
 	fs := widget.NewSelect(fontOptions, func(_ string) { onChange() })
 	sz := newNumEntry(w, onChange)
 	lh := newNumEntry(w, onChange)
-	col := newHexEntry(w, onChange)
+	col := newHexEntry(w, defaultColor, onChange)
 	return fs, sz, lh, col
 }
 

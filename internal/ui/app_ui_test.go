@@ -117,6 +117,21 @@ func TestNewAppUIInitializesAndRendersOwnedWishlistFeatures(t *testing.T) {
 
 	appUI.selectedIdx = 1
 	appUI.updateDetailPanel()
+	if appUI.copyTitleBtn.Disabled() || appUI.copyDevBtn.Disabled() || appUI.copyPubBtn.Disabled() {
+		t.Fatalf("expected copyTitleBtn, copyDevBtn, and copyPubBtn enabled")
+	}
+	appUI.copyTitleBtn.OnTapped()
+	if got := a.Clipboard().Content(); got != "ウィッシュリスト割引中ゲーム" {
+		t.Fatalf("expected title copied to clipboard, got %q", got)
+	}
+	appUI.copyDevBtn.OnTapped()
+	if got := a.Clipboard().Content(); got != "FromSoftware, Inc." {
+		t.Fatalf("expected developer copied to clipboard, got %q", got)
+	}
+	appUI.copyPubBtn.OnTapped()
+	if got := a.Clipboard().Content(); got != "FromSoftware, Inc." {
+		t.Fatalf("expected publisher copied to clipboard, got %q", got)
+	}
 	if len(appUI.detailThumbs) != 3 {
 		t.Fatalf("expected 3 media thumbnails (header + 2 screenshots), got %d", len(appUI.detailThumbs))
 	}
@@ -383,6 +398,11 @@ func TestShowcaseWindowAndItemExtraction(t *testing.T) {
 	sw.applyStyleUIToActiveList()
 	if sw.activeList().Style.Columns != 2 || sw.activeList().Style.ThumbFit != "fit_width" || sw.activeList().Style.BadgeStyle.PosV != "bottom" || sw.activeList().Style.BadgeStyle.PosH != "left" || sw.activeList().Style.BadgeStyle.Labels.Lowest != "最安" || sw.activeList().Style.BadgeStyle.Colors.Lowest != "#E11D48" {
 		t.Fatalf("unexpected showcase style after UI edits: %+v", sw.activeList().Style)
+	}
+	// Verify per-color reset button restores default HEX color
+	sw.badgeColorLowEntry.resetBtn.OnTapped()
+	if got := sw.badgeColorLowEntry.Text(); got != "#128876" {
+		t.Fatalf("expected reset button to restore default #128876, got %q", got)
 	}
 	if dir := defaultDocumentsDir(); dir == "" {
 		t.Fatalf("expected non-empty defaultDocumentsDir")

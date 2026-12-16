@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
 
@@ -395,21 +396,25 @@ func (b *colorSwatchButton) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(b.rect)
 }
 
-// colorHexField pairs a half-width ASCII HEX input with a live clickable color picker swatch.
+// colorHexField pairs a half-width ASCII HEX input with a live clickable color picker swatch
+// and a compact one-click reset button back to that field's default color.
 type colorHexField struct {
-	entry  *imeEntry
-	swatch *colorSwatchButton
-	root   *fyne.Container
+	entry      *imeEntry
+	swatch     *colorSwatchButton
+	resetBtn   *widget.Button
+	defaultHex string
+	root       *fyne.Container
 }
 
-func newColorHexField(w fyne.Window, onChange func()) *colorHexField {
+func newColorHexField(w fyne.Window, defaultHex string, onChange func()) *colorHexField {
 	f := &colorHexField{
-		entry: newASCIIEntry(w),
+		entry:      newASCIIEntry(w),
+		defaultHex: defaultHex,
 	}
 	f.entry.SetPlaceHolder("#RRGGBB")
 
-	f.swatch = newColorSwatchButton(color.NRGBA{R: 60, G: 72, B: 88, A: 255}, func() {
-		curCol := parseUIHexColor(f.entry.Text, color.NRGBA{R: 76, G: 107, B: 34, A: 255})
+	f.swatch = newColorSwatchButton(parseUIHexColor(defaultHex, color.NRGBA{R: 60, G: 72, B: 88, A: 255}), func() {
+		curCol := parseUIHexColor(f.entry.Text, parseUIHexColor(defaultHex, color.NRGBA{R: 76, G: 107, B: 34, A: 255}))
 		picker := dialog.NewColorPicker("カラー選択", "色を選択してください", func(c color.Color) {
 			if c == nil {
 				return
@@ -423,6 +428,13 @@ func newColorHexField(w fyne.Window, onChange func()) *colorHexField {
 		picker.Show()
 	})
 
+	f.resetBtn = widget.NewButtonWithIcon("", theme.ContentUndoIcon(), func() {
+		if f.defaultHex != "" {
+			f.SetText(f.defaultHex)
+		}
+	})
+	f.resetBtn.Importance = widget.LowImportance
+
 	f.entry.OnChanged = func(s string) {
 		f.syncSwatch(s)
 		if onChange != nil {
@@ -430,7 +442,8 @@ func newColorHexField(w fyne.Window, onChange func()) *colorHexField {
 		}
 	}
 
-	f.root = container.NewBorder(nil, nil, nil, f.swatch, f.entry)
+	rightControls := container.NewHBox(f.swatch, f.resetBtn)
+	f.root = container.NewBorder(nil, nil, nil, rightControls, f.entry)
 	return f
 }
 

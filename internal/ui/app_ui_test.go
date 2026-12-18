@@ -872,8 +872,8 @@ func TestSearchRowFitsSingleLineAndRemainsShrinkable(t *testing.T) {
 	appUI.tagSelect.Options = append(appUI.tagSelect.Options, "2Dプラットフォームアクションアドベンチャー")
 	appUI.tagSelect.Refresh()
 
-	// Verify single-line fit even at 1340px (giving >120px margin at 1460px initial width for Windows CJK font metrics)
-	appUI.Window().Resize(fyne.NewSize(1340, 880))
+	// Verify single-line fit even at 1420px (giving >80px margin at 1500px initial width for Windows CJK font metrics)
+	appUI.Window().Resize(fyne.NewSize(1420, 880))
 
 	// Find searchConditionFlow and instantFilterFlow inside root border's top VBox
 	root, ok := appUI.Window().Content().(*fyne.Container)

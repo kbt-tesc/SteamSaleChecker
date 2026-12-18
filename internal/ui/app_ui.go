@@ -325,7 +325,7 @@ func NewAppUI(a fyne.App, dataDir string, th ...*JapaneseTheme) *AppUI {
 	a.Settings().SetTheme(themeObj)
 
 	w := a.NewWindow("Steam セールチェッカー (日本デベロッパー対応)")
-	w.Resize(fyne.NewSize(1460, 880))
+	w.Resize(fyne.NewSize(1500, 880))
 
 	u := &AppUI{
 		fyneApp:       a,
@@ -695,16 +695,16 @@ func (u *AppUI) buildLayout() {
 	u.progressBar.Hide()
 
 	searchCondLbl := widget.NewLabelWithStyle("検索:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	searchConditionFlow := container.New(newFlowWrapLayout(4, 4, 1440),
+	searchConditionFlow := container.New(newFlowWrapLayout(4, 4, 1480),
 		searchCondLbl,
-		container.NewHBox(widget.NewLabel("表示:"), wrapCompactSelect(u.viewModeSelect, 160)),
-		container.NewHBox(widget.NewLabel("早期:"), wrapCompactSelect(u.earlyAccessSelect, 120)),
+		container.NewHBox(widget.NewLabel("表示:"), wrapCompactSelect(u.viewModeSelect, 176)),
+		container.NewHBox(widget.NewLabel("早期:"), wrapCompactSelect(u.earlyAccessSelect, 136)),
 		container.NewHBox(widget.NewLabel("タグ:"), wrapCompactSelect(u.tagSelect, 130)),
-		container.NewHBox(widget.NewLabel("操作:"), wrapCompactSelect(u.controllerSelect, 132)),
-		container.NewHBox(widget.NewLabel("VR:"), wrapCompactSelect(u.vrSelect, 76)),
-		container.NewHBox(widget.NewLabel("割引:"), wrapCompactSelect(u.discountSelect, 84)),
-		container.NewHBox(widget.NewLabel("順:"), wrapCompactSelect(u.steamSortSelect, 114)),
-		container.NewHBox(widget.NewLabel("件数:"), wrapCompactSelect(u.countSelect, 76)),
+		container.NewHBox(widget.NewLabel("操作:"), wrapCompactSelect(u.controllerSelect, 150)),
+		container.NewHBox(widget.NewLabel("VR:"), wrapCompactSelect(u.vrSelect, 92)),
+		container.NewHBox(widget.NewLabel("割引:"), wrapCompactSelect(u.discountSelect, 88)),
+		container.NewHBox(widget.NewLabel("順:"), wrapCompactSelect(u.steamSortSelect, 128)),
+		container.NewHBox(widget.NewLabel("件数:"), wrapCompactSelect(u.countSelect, 82)),
 	)
 
 	searchBarRight := container.NewHBox(

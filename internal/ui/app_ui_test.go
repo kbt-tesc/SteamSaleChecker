@@ -704,3 +704,40 @@ func TestColorPickerBrightnessBar(t *testing.T) {
 		t.Fatalf("expected 50%% after tapping midpoint of brightness bar, got %q", st.brightValLabel.Text)
 	}
 }
+
+func TestPriceLowDropdownFilter(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	a.Settings().SetTheme(NewJapaneseTheme())
+
+	appUI := NewAppUI(a, t.TempDir())
+	appUI.allGames = []classifiedGame{
+		{Game: steam.GameItem{AppID: 1, Name: "MatchLow", FinalPriceCents: 100000, DiscountPercent: 50}},
+		{Game: steam.GameItem{AppID: 2, Name: "NewRecord", FinalPriceCents: 80000, DiscountPercent: 60}},
+		{Game: steam.GameItem{AppID: 3, Name: "AboveLow", FinalPriceCents: 150000, DiscountPercent: 25}},
+		{Game: steam.GameItem{AppID: 4, Name: "NoHistory", FinalPriceCents: 90000, DiscountPercent: 40}},
+	}
+	appUI.steamCli.SetCachedPriceHistory(1, &steam.PriceHistory{AppID: 1, HasData: true, Currency: "JPY", LowestPriceYen: 1000})
+	appUI.steamCli.SetCachedPriceHistory(2, &steam.PriceHistory{AppID: 2, HasData: true, Currency: "JPY", LowestPriceYen: 1000})
+	appUI.steamCli.SetCachedPriceHistory(3, &steam.PriceHistory{AppID: 3, HasData: true, Currency: "JPY", LowestPriceYen: 1000})
+
+	appUI.priceLowSelect.SetSelected("すべて")
+	if len(appUI.filteredGames) != 4 {
+		t.Fatalf("expected 4 items for すべて, got %d", len(appUI.filteredGames))
+	}
+
+	appUI.priceLowSelect.SetSelected("最安値のみ")
+	if len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 1 {
+		t.Fatalf("expected only AppID 1 for 最安値のみ, got %+v", appUI.filteredGames)
+	}
+
+	appUI.priceLowSelect.SetSelected("最安値更新のみ")
+	if len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 2 {
+		t.Fatalf("expected only AppID 2 for 最安値更新のみ, got %+v", appUI.filteredGames)
+	}
+
+	appUI.priceLowSelect.SetSelected("最安値＋更新")
+	if len(appUI.filteredGames) != 2 || appUI.filteredGames[0].Game.AppID != 1 || appUI.filteredGames[1].Game.AppID != 2 {
+		t.Fatalf("expected AppID 1 & 2 for 最安値＋更新, got %+v", appUI.filteredGames)
+	}
+}

@@ -196,6 +196,7 @@ type AppUI struct {
 	vrSelect          *widget.Select
 	discountSelect    *widget.Select
 	maxPriceSelect    *widget.Select
+	priceLowSelect    *widget.Select
 	minReviewSelect   *widget.Select
 	sortSelect        *widget.Select
 	countSelect       *widget.Select
@@ -535,6 +536,12 @@ func (u *AppUI) buildLayout() {
 	)
 	u.maxPriceSelect.SetSelected("価格すべて")
 
+	u.priceLowSelect = widget.NewSelect(
+		[]string{"すべて", "最安値のみ", "最安値更新のみ", "最安値＋更新"},
+		nil,
+	)
+	u.priceLowSelect.SetSelected("すべて")
+
 	u.minReviewSelect = widget.NewSelect(
 		[]string{"評価すべて", "好評以上(70%+)", "非常に好評(80%+)", "圧倒的(95%+)"},
 		nil,
@@ -616,6 +623,7 @@ func (u *AppUI) buildLayout() {
 		container.NewHBox(widget.NewLabel("VR:"), u.vrSelect),
 		container.NewHBox(widget.NewLabel("割引:"), u.discountSelect),
 		container.NewHBox(widget.NewLabel("上限:"), u.maxPriceSelect),
+		container.NewHBox(widget.NewLabel("価格:"), u.priceLowSelect),
 		container.NewHBox(widget.NewLabel("評価:"), u.minReviewSelect),
 		container.NewHBox(widget.NewLabel("並び:"), u.sortSelect),
 		container.NewHBox(widget.NewLabel("件数:"), u.countSelect),
@@ -1130,6 +1138,7 @@ func (u *AppUI) buildLayout() {
 	}
 	u.originSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
 	u.maxPriceSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
+	u.priceLowSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
 	u.minReviewSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
 	u.tagSelect.OnChanged = func(_ string) {
 		if u.isWishlistMode() {
@@ -1992,6 +2001,10 @@ func (u *AppUI) applyFiltersAndSort() {
 	ownedMode := u.isOwnedMode()
 	minDisc := u.selectedMinDiscount()
 	maxPriceYen := u.selectedMaxPriceYen()
+	priceLowFilter := "すべて"
+	if u.priceLowSelect != nil && u.priceLowSelect.Selected != "" {
+		priceLowFilter = u.priceLowSelect.Selected
+	}
 	minReviewPct := u.selectedMinReviewPct()
 	ctrlFilter := u.selectedControllerFilter()
 	vrFilter := u.selectedVRFilter()
@@ -2033,6 +2046,28 @@ func (u *AppUI) applyFiltersAndSort() {
 			// Steam stores JPY in cents (1 yen = 100 cents). Exclude unpriced items when filtering by budget.
 			if cg.Game.FinalPriceCents <= 0 || cg.Game.FinalPriceCents > maxPriceYen*100 {
 				continue
+			}
+		}
+
+		if priceLowFilter != "すべて" {
+			hist, ok := u.steamCli.CachedPriceHistory(cg.Game.AppID)
+			var lowStatus steam.HistoricalLowStatus
+			if ok && hist != nil && hist.HasData {
+				lowStatus = hist.CompareCurrent(cg.Game.FinalPriceCents, cg.Game.DiscountPercent)
+			}
+			switch priceLowFilter {
+			case "最安値のみ":
+				if lowStatus != steam.LowStatusMatch {
+					continue
+				}
+			case "最安値更新のみ":
+				if lowStatus != steam.LowStatusNewRecord {
+					continue
+				}
+			case "最安値＋更新":
+				if lowStatus != steam.LowStatusMatch && lowStatus != steam.LowStatusNewRecord {
+					continue
+				}
 			}
 		}
 
@@ -3188,7 +3223,11 @@ func (u *AppUI) fetchPriceHistoryAsync(appIDs []int) {
 	}
 
 	fyne.Do(func() {
-		u.gameList.Refresh()
+		if u.priceLowSelect != nil && u.priceLowSelect.Selected != "すべて" {
+			u.applyFiltersAndSort()
+		} else {
+			u.gameList.Refresh()
+		}
 		if cg, ok := u.currentSelected(); ok && cg.Game.AppID == u.detailAppIDShown {
 			u.updateDetailHistoricalLow(cg.Game)
 		}

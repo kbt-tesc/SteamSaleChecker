@@ -94,6 +94,16 @@ func (c *Client) CachedPriceHistory(appID int) (*PriceHistory, bool) {
 	return h, ok
 }
 
+// SetCachedPriceHistory stores a PriceHistory entry in the client's in-memory cache.
+func (c *Client) SetCachedPriceHistory(appID int, h *PriceHistory) {
+	c.priceCache.mu.Lock()
+	defer c.priceCache.mu.Unlock()
+	if c.priceCache.items == nil {
+		c.priceCache.items = make(map[int]*PriceHistory)
+	}
+	c.priceCache.items[appID] = h
+}
+
 // FetchPriceHistory batch-fetches Steam JPY historical lowest prices and max discounts
 // for the specified AppIDs via AugmentedSteam / IsThereAnyDeal (no API key required).
 func (c *Client) FetchPriceHistory(ctx context.Context, appIDs []int) (map[int]*PriceHistory, error) {

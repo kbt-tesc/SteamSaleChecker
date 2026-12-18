@@ -118,6 +118,12 @@ func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*
 	if catFilters := buildCategoryFilters(opts); len(catFilters) > 0 {
 		filters["categoryids_must_match"] = catFilters
 	}
+	if exCDs := opts.Exclusion.ExcludedDescriptorIDs(); len(exCDs) > 0 {
+		filters["content_descriptors_excluded"] = exCDs
+	}
+	if exTags := opts.Exclusion.ExcludedTagIDs(); len(exTags) > 0 {
+		filters["tagids_exclude"] = exTags
+	}
 
 	payload := map[string]any{
 		"query": map[string]any{
@@ -177,8 +183,12 @@ func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*
 	}
 
 	items := make([]GameItem, 0, len(apiResp.Response.StoreItems))
+	skipMatureShots := opts.Exclusion.IsActive()
 	for _, si := range apiResp.Response.StoreItems {
-		if item, ok := convertStoreItem(si, false); ok {
+		if opts.Exclusion.MatchesExcluded(si.ContentDescriptorIDs, si.TagIDs) {
+			continue
+		}
+		if item, ok := convertStoreItem(si, false, skipMatureShots); ok {
 			items = append(items, item)
 		}
 	}
@@ -233,6 +243,21 @@ func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (
 	case VRFilterSupported:
 		params.Set("vrsupport", "402")
 	}
+	if opts.Sort == SortAlphabetical {
+		params.Set("sort_by", "Name_ASC")
+	}
+	if exCDs := opts.Exclusion.ExcludedDescriptorIDs(); len(exCDs) > 0 {
+		for _, cd := range exCDs {
+			params.Add("excluded_content_descriptors[]", strconv.Itoa(cd))
+		}
+	}
+	if exTags := opts.Exclusion.ExcludedTagIDs(); len(exTags) > 0 {
+		exTagStrs := make([]string, 0, len(exTags))
+		for _, tid := range exTags {
+			exTagStrs = append(exTagStrs, strconv.Itoa(tid))
+		}
+		params.Set("untags", strings.Join(exTagStrs, ","))
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, storeSearchEndpoint+"?"+params.Encode(), nil)
 	if err != nil {
@@ -280,7 +305,7 @@ func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (
 		return &QueryResult{TotalMatching: searchResp.TotalCount, Items: nil}, nil
 	}
 
-	detailed, err := c.FetchStoreItems(ctx, appIDs, opts.APIKey, false)
+	detailed, err := c.FetchStoreItemsWithExclusion(ctx, appIDs, opts.APIKey, false, opts.Exclusion)
 	if err != nil {
 		return nil, err
 	}
@@ -341,10 +366,11 @@ func buildAssetURL(format, filename string, appID int, fallbackName string) stri
 }
 
 type storeItemDTO struct {
-	AppID     int    `json:"appid"`
-	Name      string `json:"name"`
-	Visible   bool   `json:"visible"`
-	TagIDs    []int  `json:"tagids"`
+	AppID                int    `json:"appid"`
+	Name                 string `json:"name"`
+	Visible              bool   `json:"visible"`
+	TagIDs               []int  `json:"tagids"`
+	ContentDescriptorIDs []int  `json:"content_descriptorids"`
 	BasicInfo struct {
 		ShortDescription string `json:"short_description"`
 		Developers       []struct {

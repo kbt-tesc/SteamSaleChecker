@@ -102,7 +102,7 @@ func TestBuildCategoryFiltersAndHardwareMatching(t *testing.T) {
 	dto.Platforms.VRSupport.VRHMD = true
 	dto.Platforms.VRSupport.VRHMDOnly = true
 
-	item, ok := convertStoreItem(dto, false)
+	item, ok := convertStoreItem(dto, false, false)
 	if !ok {
 		t.Fatalf("expected convertStoreItem ok")
 	}

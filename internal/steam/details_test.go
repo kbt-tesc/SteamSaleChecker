@@ -65,7 +65,7 @@ func TestUnescapeSteamTextAndStoreItemDecoding(t *testing.T) {
 	dto.BestPurchaseOption.FormattedFinalPrice = "¥1,000"
 	dto.BestPurchaseOption.FormattedOriginalPrice = "¥2,000"
 
-	g, ok := convertStoreItem(dto, false)
+	g, ok := convertStoreItem(dto, false, false)
 	if !ok {
 		t.Fatal("expected store item to convert")
 	}

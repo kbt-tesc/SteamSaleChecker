@@ -35,6 +35,7 @@ const (
 	viewModeSales          = "セール一覧"
 	viewModeWishlistOnSale = "ウィッシュリスト (セール中)"
 	viewModeWishlistAll    = "ウィッシュリスト (全件)"
+	viewModeOwnedOnSale    = "所持ゲーム (セール中)"
 	maxCachedImages        = 400
 )
 
@@ -152,10 +153,14 @@ type AppUI struct {
 	showcaseWin *showcaseWindow
 
 	// User library / wishlist state
-	userMu          sync.RWMutex
-	ownedSet        map[int]bool
-	wishlistSet     map[int]bool
-	wishlistEntries []steam.WishlistEntry
+	userMu            sync.RWMutex
+	ownedSet          map[int]bool
+	wishlistSet       map[int]bool
+	wishlistEntries   []steam.WishlistEntry
+	ownedEntriesCache []steam.OwnedGameEntry
+	ownedOnSaleCache  []classifiedGame
+	ownedScanCursor   int
+	nsfwSettingsDirty bool
 
 	// Catalog state
 	tags          []steam.Tag
@@ -197,6 +202,7 @@ type AppUI struct {
 	searchEntry       *imeEntry
 	searchBtn         *widget.Button
 	clearSearchBtn    *widget.Button
+	excludeBtn        *widget.Button
 	hideOwnedCheck    *widget.Check
 	wishlistOnlyCheck *widget.Check
 	fetchBtn          *widget.Button
@@ -423,6 +429,41 @@ func (u *AppUI) isWishlistMode() bool {
 	return u.viewModeSelect.Selected == viewModeWishlistOnSale || u.viewModeSelect.Selected == viewModeWishlistAll
 }
 
+func (u *AppUI) isOwnedMode() bool {
+	if u.viewModeSelect == nil {
+		return false
+	}
+	return u.viewModeSelect.Selected == viewModeOwnedOnSale
+}
+
+func (u *AppUI) contentExclusionFromConfig() steam.ContentExclusion {
+	u.cfgMu.Lock()
+	c := u.cfg.NSFWExclusion
+	u.cfgMu.Unlock()
+	return steam.ContentExclusion{
+		Enabled:                c.Enabled,
+		ExcludeAdultOnly:       c.ExcludeAdultOnly,
+		ExcludeFrequentNudity:  c.ExcludeFrequentNudity,
+		ExcludeSomeNudity:      c.ExcludeSomeNudity,
+		ExcludeViolenceGore:    c.ExcludeViolenceGore,
+		ExcludeGeneralMature:   c.ExcludeGeneralMature,
+		ExcludeHentaiNSFWTag:   c.ExcludeHentaiNSFWTag,
+		ExcludeSexualNudityTag: c.ExcludeSexualNudityTag,
+	}
+}
+
+func (u *AppUI) updateExcludeButtonLabel() {
+	if u.excludeBtn == nil {
+		return
+	}
+	ex := u.contentExclusionFromConfig()
+	if n := ex.ActiveRuleCount(); n > 0 {
+		u.excludeBtn.SetText(fmt.Sprintf("除外(ON:%d)", n))
+	} else {
+		u.excludeBtn.SetText("除外(OFF)")
+	}
+}
+
 func (u *AppUI) isOwned(appID int) bool {
 	u.userMu.RLock()
 	defer u.userMu.RUnlock()
@@ -456,7 +497,7 @@ func (u *AppUI) registerShortcuts() {
 func (u *AppUI) buildLayout() {
 	// Row 1: Primary catalog & filter selects (set initial selections BEFORE attaching OnChanged)
 	u.viewModeSelect = widget.NewSelect(
-		[]string{viewModeSales, viewModeWishlistOnSale, viewModeWishlistAll},
+		[]string{viewModeSales, viewModeWishlistOnSale, viewModeWishlistAll, viewModeOwnedOnSale},
 		nil,
 	)
 	u.viewModeSelect.SetSelected(viewModeSales)
@@ -505,6 +546,7 @@ func (u *AppUI) buildLayout() {
 			"人気順 (Steam)",
 			"トップセラー (Steam)",
 			"新着トレンド (Steam)",
+			"名前順 (Steam)",
 			"ウィッシュリスト優先",
 			"値引き率が高い順",
 			"価格が安い順",
@@ -532,6 +574,11 @@ func (u *AppUI) buildLayout() {
 	u.clearSearchBtn = widget.NewButton("クリア", func() {
 		u.clearSearch()
 	})
+
+	u.excludeBtn = widget.NewButton("", func() {
+		u.showExclusionSettingsDialog()
+	})
+	u.updateExcludeButtonLabel()
 
 	u.hideOwnedCheck = widget.NewCheck("所持済みを隠す", nil)
 	u.hideOwnedCheck.SetChecked(u.cfg.HideOwned)
@@ -577,6 +624,7 @@ func (u *AppUI) buildLayout() {
 	row2Right := container.NewHBox(
 		u.searchBtn,
 		u.clearSearchBtn,
+		u.excludeBtn,
 		u.hideOwnedCheck,
 		u.wishlistOnlyCheck,
 		u.fetchBtn,
@@ -1072,6 +1120,12 @@ func (u *AppUI) buildLayout() {
 			u.showAccountSettingsDialog()
 			return
 		}
+		if mode == viewModeOwnedOnSale && (strings.TrimSpace(u.cfg.SteamID) == "" || strings.TrimSpace(u.cfg.APIKey) == "") {
+			dialog.ShowInformation("Steam連携が必要です", "所持ゲームのセール一覧を表示するには、「Steam連携」で Steam Web API キーと SteamID（またはプロフィールURL）の両方を設定してください。", u.window)
+			u.viewModeSelect.SetSelected(viewModeSales)
+			u.showAccountSettingsDialog()
+			return
+		}
 		go u.fetchCurrentView(0, false)
 	}
 	u.originSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
@@ -1319,7 +1373,7 @@ func splitSearchTokens(raw string) []string {
 
 func (u *AppUI) triggerSearch() {
 	u.activeSearch = strings.TrimSpace(u.searchEntry.Text)
-	if u.isWishlistMode() {
+	if u.isWishlistMode() && !u.nsfwSettingsDirty {
 		u.applyFiltersAndSort()
 		if u.activeSearch != "" {
 			u.statusLabel.SetText(fmt.Sprintf("ウィッシュリスト内を検索: 「%s」", u.activeSearch))
@@ -1333,11 +1387,11 @@ func (u *AppUI) triggerSearch() {
 
 func (u *AppUI) clearSearch() {
 	u.searchEntry.SetText("")
-	if u.activeSearch == "" {
+	if u.activeSearch == "" && !u.nsfwSettingsDirty {
 		return
 	}
 	u.activeSearch = ""
-	if u.isWishlistMode() {
+	if u.isWishlistMode() && !u.nsfwSettingsDirty {
 		u.applyFiltersAndSort()
 		u.statusLabel.SetText("検索条件をクリアしました")
 		return
@@ -1359,6 +1413,8 @@ func (u *AppUI) fetchCurrentView(startOffset int, appendMode bool) {
 		u.fetchWishlistView(false)
 	case viewModeWishlistAll:
 		u.fetchWishlistView(true)
+	case viewModeOwnedOnSale:
+		u.fetchOwnedOnSaleView(startOffset, appendMode)
 	default:
 		u.fetchSales(startOffset, appendMode)
 	}
@@ -1423,8 +1479,10 @@ func (u *AppUI) fetchWishlistView(includeNonDiscounted bool) {
 		return
 	}
 
+	exclusion := u.contentExclusionFromConfig()
+	u.nsfwSettingsDirty = false
 	u.setBusy(true, fmt.Sprintf("ウィッシュリスト %d件の詳細・価格を一括取得中...", len(appIDs)))
-	items, err := u.steamCli.FetchStoreItems(ctx, appIDs, apiKey, includeNonDiscounted)
+	items, err := u.steamCli.FetchStoreItemsWithExclusion(ctx, appIDs, apiKey, includeNonDiscounted, exclusion)
 	if err != nil {
 		fyne.Do(func() {
 			u.statusLabel.SetText("詳細取得エラー: " + err.Error())
@@ -1456,6 +1514,254 @@ func (u *AppUI) fetchWishlistView(includeNonDiscounted bool) {
 	go u.fetchPriceHistoryAsync(extractAppIDs(classified))
 }
 
+func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
+	if startOffset < 0 {
+		startOffset = 0
+	}
+	u.setBusy(true, "所持ゲームのセール情報を取得中...")
+	defer u.setBusy(false, "")
+
+	var (
+		steamID       string
+		apiKey        string
+		fetchCount    int
+		minDisc       int
+		sortSel       string
+		selectedTagID int
+		ctrlFilter    steam.ControllerFilter
+		vrFilter      steam.VRFilter
+		searchTokens  []string
+		exclusion     steam.ContentExclusion
+	)
+
+	done := make(chan struct{})
+	fyne.Do(func() {
+		steamID = strings.TrimSpace(u.cfg.SteamID)
+		apiKey = strings.TrimSpace(u.cfg.APIKey)
+		fetchCount = u.selectedFetchCount()
+		minDisc = u.selectedMinDiscount()
+		sortSel = u.sortSelect.Selected
+		if u.tagSelect != nil {
+			selectedTagID = u.tagIDByOption[u.tagSelect.Selected]
+		}
+		ctrlFilter = u.selectedControllerFilter()
+		vrFilter = u.selectedVRFilter()
+		searchTokens = splitSearchTokens(strings.ToLower(strings.TrimSpace(u.activeSearch)))
+		exclusion = u.contentExclusionFromConfig()
+		u.nsfwSettingsDirty = false
+		close(done)
+	})
+	<-done
+
+	if steamID == "" || apiKey == "" {
+		fyne.Do(func() {
+			u.statusLabel.SetText("所持ゲーム一覧の取得には Steam Web API キーと SteamID の両方が必要です")
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	// Refresh owned game list on page 1 / fresh fetch.
+	if startOffset == 0 && !appendMode {
+		entries, err := u.steamCli.FetchOwnedGamesDetailed(ctx, apiKey, steamID)
+		if err != nil {
+			fyne.Do(func() {
+				u.statusLabel.SetText("所持ゲーム取得エラー: " + err.Error())
+				dialog.ShowError(err, u.window)
+			})
+			return
+		}
+
+		ownedMap := make(map[int]bool, len(entries))
+		for _, e := range entries {
+			if e.AppID > 0 {
+				ownedMap[e.AppID] = true
+			}
+		}
+
+		if sortSel == "名前順 (Steam)" {
+			sort.SliceStable(entries, func(i, j int) bool {
+				ni := strings.ToLower(entries[i].Name)
+				nj := strings.ToLower(entries[j].Name)
+				if ni != nj {
+					return ni < nj
+				}
+				return entries[i].AppID < entries[j].AppID
+			})
+		}
+
+		u.userMu.Lock()
+		u.ownedSet = ownedMap
+		u.ownedEntriesCache = entries
+		u.ownedOnSaleCache = nil
+		u.ownedScanCursor = 0
+		u.userMu.Unlock()
+
+		if len(entries) == 0 {
+			fyne.Do(func() {
+				u.allGames = nil
+				u.totalMatching = 0
+				u.currentOffset = 0
+				u.nextFetchOffset = 0
+				u.selectedIdx = -1
+				u.applyFiltersAndSort()
+				u.updatePagerControls(false)
+				u.statusLabel.SetText("所持ゲームが0件、またはプライバシー設定で「ゲームの詳細」が非公開です")
+			})
+			return
+		}
+	}
+
+	needTotal := startOffset + fetchCount
+	const scanBatch = 50
+
+	for {
+		u.userMu.RLock()
+		curFound := len(u.ownedOnSaleCache)
+		curCursor := u.ownedScanCursor
+		totalOwned := len(u.ownedEntriesCache)
+		var chunkIDs []int
+		if curFound < needTotal && curCursor < totalOwned {
+			end := curCursor + scanBatch
+			if end > totalOwned {
+				end = totalOwned
+			}
+			chunkIDs = make([]int, 0, end-curCursor)
+			for _, e := range u.ownedEntriesCache[curCursor:end] {
+				if e.AppID > 0 {
+					chunkIDs = append(chunkIDs, e.AppID)
+				}
+			}
+		}
+		u.userMu.RUnlock()
+
+		if len(chunkIDs) == 0 {
+			break
+		}
+
+		u.setBusy(true, fmt.Sprintf("所持ゲームのセール情報を確認中... (%d/%d本確認 / セール%d件)", curCursor+len(chunkIDs), totalOwned, curFound))
+
+		items, err := u.steamCli.FetchStoreItemsWithExclusion(ctx, chunkIDs, apiKey, false, exclusion)
+		if err != nil {
+			fyne.Do(func() {
+				u.statusLabel.SetText("所持ゲーム詳細取得エラー: " + err.Error())
+				dialog.ShowError(err, u.window)
+			})
+			return
+		}
+
+		byID := make(map[int]steam.GameItem, len(items))
+		for _, it := range items {
+			byID[it.AppID] = it
+		}
+
+		var batchMatched []classifiedGame
+		for _, id := range chunkIDs {
+			it, ok := byID[id]
+			if !ok {
+				continue
+			}
+			if it.DiscountPercent < minDisc {
+				continue
+			}
+			if selectedTagID > 0 && !containsInt(it.TagIDs, selectedTagID) {
+				continue
+			}
+			if !it.MatchesHardware(ctrlFilter, vrFilter) {
+				continue
+			}
+			if len(searchTokens) > 0 && !u.matchesSearchTokens(it, searchTokens) {
+				continue
+			}
+			res := u.classifier.Classify(it.AppID, it.Developers, it.Publishers)
+			batchMatched = append(batchMatched, classifiedGame{
+				Game:   it,
+				Origin: res,
+			})
+		}
+
+		u.userMu.Lock()
+		u.ownedScanCursor += len(chunkIDs)
+		u.ownedOnSaleCache = append(u.ownedOnSaleCache, batchMatched...)
+		u.userMu.Unlock()
+	}
+
+	u.userMu.RLock()
+	totalFound := len(u.ownedOnSaleCache)
+	scanned := u.ownedScanCursor
+	totalOwned := len(u.ownedEntriesCache)
+	sliceStart := startOffset
+	if sliceStart > totalFound {
+		sliceStart = totalFound
+	}
+	sliceEnd := needTotal
+	if sliceEnd > totalFound {
+		sliceEnd = totalFound
+	}
+	pageItems := make([]classifiedGame, sliceEnd-sliceStart)
+	copy(pageItems, u.ownedOnSaleCache[sliceStart:sliceEnd])
+	u.userMu.RUnlock()
+
+	fyne.Do(func() {
+		if appendMode {
+			existing := make(map[int]bool, len(u.allGames))
+			for _, cg := range u.allGames {
+				existing[cg.Game.AppID] = true
+			}
+			for _, cg := range pageItems {
+				if !existing[cg.Game.AppID] {
+					existing[cg.Game.AppID] = true
+					u.allGames = append(u.allGames, cg)
+				}
+			}
+			u.nextFetchOffset = sliceEnd
+		} else {
+			u.allGames = pageItems
+			u.currentOffset = sliceStart
+			u.nextFetchOffset = sliceEnd
+			u.selectedIdx = -1
+		}
+		u.totalMatching = totalFound
+		u.applyFiltersAndSort()
+		if !appendMode {
+			u.gameList.ScrollToTop()
+		}
+		u.updatePagerControls(false)
+		if scanned < totalOwned {
+			u.statusLabel.SetText(fmt.Sprintf("所持セール更新完了 (%d/%d本確認 / %s)", scanned, totalOwned, time.Now().Format("15:04:05")))
+		} else {
+			u.statusLabel.SetText(fmt.Sprintf("所持セール更新完了 (全%d本中 %d件セール中 / %s)", totalOwned, totalFound, time.Now().Format("15:04:05")))
+		}
+	})
+	go u.fetchPriceHistoryAsync(extractAppIDs(pageItems))
+}
+
+func (u *AppUI) matchesSearchTokens(g steam.GameItem, searchTokens []string) bool {
+	if len(searchTokens) == 0 {
+		return true
+	}
+	var tagNames []string
+	for _, tid := range g.TagIDs {
+		if name, ok := u.tagNameByID[tid]; ok {
+			tagNames = append(tagNames, name)
+		}
+	}
+	haystack := strings.ToLower(
+		g.Name + " " +
+			strings.Join(g.Developers, " ") + " " +
+			strings.Join(g.Publishers, " ") + " " +
+			strings.Join(tagNames, " "),
+	)
+	for _, tok := range searchTokens {
+		if !strings.Contains(haystack, tok) {
+			return false
+		}
+	}
+	return true
+}
+
 func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
 	if startOffset < 0 {
 		startOffset = 0
@@ -1475,8 +1781,10 @@ func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
 			MinDiscountPercent: u.selectedMinDiscount(),
 			Controller:         u.selectedControllerFilter(),
 			VR:                 u.selectedVRFilter(),
+			Exclusion:          u.contentExclusionFromConfig(),
 			APIKey:             u.cfg.APIKey,
 		}
+		u.nsfwSettingsDirty = false
 		tagSet := make(map[int]bool)
 		if tid, ok := u.tagIDByOption[u.tagSelect.Selected]; ok && tid > 0 {
 			opts.TagIDs = append(opts.TagIDs, tid)
@@ -1681,6 +1989,7 @@ func (u *AppUI) applyFiltersAndSort() {
 	hideOwned := u.hideOwnedCheck != nil && u.hideOwnedCheck.Checked
 	wlOnly := u.wishlistOnlyCheck != nil && u.wishlistOnlyCheck.Checked
 	wlMode := u.isWishlistMode()
+	ownedMode := u.isOwnedMode()
 	minDisc := u.selectedMinDiscount()
 	maxPriceYen := u.selectedMaxPriceYen()
 	minReviewPct := u.selectedMinReviewPct()
@@ -1713,7 +2022,7 @@ func (u *AppUI) applyFiltersAndSort() {
 			}
 		}
 
-		if hideOwned && u.isOwned(cg.Game.AppID) {
+		if hideOwned && !ownedMode && u.isOwned(cg.Game.AppID) {
 			continue
 		}
 		if wlOnly && !u.isWishlisted(cg.Game.AppID) {
@@ -1773,6 +2082,17 @@ func (u *AppUI) applyFiltersAndSort() {
 	}
 
 	switch sortMode {
+	case "名前順 (Steam)":
+		if wlMode || ownedMode {
+			sort.SliceStable(out, func(i, j int) bool {
+				ni := strings.ToLower(out[i].Game.Name)
+				nj := strings.ToLower(out[j].Game.Name)
+				if ni != nj {
+					return ni < nj
+				}
+				return out[i].Game.AppID < out[j].Game.AppID
+			})
+		}
 	case "ウィッシュリスト優先":
 		sort.SliceStable(out, func(i, j int) bool {
 			wi := u.isWishlisted(out[i].Game.AppID)
@@ -2384,6 +2704,147 @@ func (u *AppUI) applyManualOverride(origin jpdev.Origin) {
 	u.statusLabel.SetText(fmt.Sprintf("「%s」を %s に登録しました", primaryDev, origin.LabelJP()))
 }
 
+func (u *AppUI) applyExclusionConfig(next config.NSFWExclusionConfig) {
+	next.Configured = true
+	u.cfgMu.Lock()
+	u.cfg.NSFWExclusion = next
+	cfgCopy := *u.cfg
+	u.cfgMu.Unlock()
+
+	_ = config.Save(u.configPath, &cfgCopy)
+	u.nsfwSettingsDirty = true
+	u.updateExcludeButtonLabel()
+	if u.statusLabel != nil {
+		ex := u.contentExclusionFromConfig()
+		if n := ex.ActiveRuleCount(); n > 0 {
+			u.statusLabel.SetText(fmt.Sprintf("除外設定を保存しました (ON:%d項目 / 次回の検索・更新から反映)", n))
+		} else {
+			u.statusLabel.SetText("除外設定を保存しました (OFF / 次回の検索・更新から反映)")
+		}
+	}
+}
+
+func (u *AppUI) showExclusionSettingsDialog() {
+	u.cfgMu.Lock()
+	cur := u.cfg.NSFWExclusion
+	u.cfgMu.Unlock()
+
+	note := widget.NewLabel("チェックを入れた項目を次回の検索・取得から除外します。\n（現在表示中の検索結果には影響しません）")
+	note.Wrapping = fyne.TextWrapWord
+
+	enabledCheck := widget.NewCheck("除外を有効にする（デフォルトON）", nil)
+	adultOnlyCheck := widget.NewCheck("成人向け性描写 (Adult Only / Steam公式 ID:3)", nil)
+	freqNudityCheck := widget.NewCheck("頻繁なヌード・性的表現 (Steam公式 ID:4)", nil)
+	someNudityCheck := widget.NewCheck("一部のヌード・性的表現 (Steam公式 ID:1)", nil)
+	violenceCheck := widget.NewCheck("頻繁な暴力・ゴア表現 (Steam公式 ID:2)", nil)
+	generalMatureCheck := widget.NewCheck("一般的な成人向け表現 (Steam公式 ID:5)", nil)
+	hentaiTagCheck := widget.NewCheck("Hentai / NSFW タグ (タグID: 9130, 24904)", nil)
+	sexualTagCheck := widget.NewCheck("性的コンテンツ / ヌードタグ (タグID: 12095, 6650)", nil)
+
+	itemChecks := []*widget.Check{
+		adultOnlyCheck,
+		freqNudityCheck,
+		someNudityCheck,
+		violenceCheck,
+		generalMatureCheck,
+		hentaiTagCheck,
+		sexualTagCheck,
+	}
+
+	syncEnabledState := func(on bool) {
+		for _, chk := range itemChecks {
+			if on {
+				chk.Enable()
+			} else {
+				chk.Disable()
+			}
+		}
+	}
+
+	loadToChecks := func(c config.NSFWExclusionConfig) {
+		enabledCheck.SetChecked(c.Enabled)
+		adultOnlyCheck.SetChecked(c.ExcludeAdultOnly)
+		freqNudityCheck.SetChecked(c.ExcludeFrequentNudity)
+		someNudityCheck.SetChecked(c.ExcludeSomeNudity)
+		violenceCheck.SetChecked(c.ExcludeViolenceGore)
+		generalMatureCheck.SetChecked(c.ExcludeGeneralMature)
+		hentaiTagCheck.SetChecked(c.ExcludeHentaiNSFWTag)
+		sexualTagCheck.SetChecked(c.ExcludeSexualNudityTag)
+		syncEnabledState(c.Enabled)
+	}
+
+	loadToChecks(cur)
+	enabledCheck.OnChanged = func(checked bool) {
+		syncEnabledState(checked)
+	}
+
+	resetBtn := widget.NewButton("デフォルトに戻す", func() {
+		loadToChecks(config.DefaultNSFWExclusion())
+	})
+	selectAllBtn := widget.NewButton("すべて選択", func() {
+		loadToChecks(config.NSFWExclusionConfig{
+			Configured:             true,
+			Enabled:                true,
+			ExcludeAdultOnly:       true,
+			ExcludeFrequentNudity:  true,
+			ExcludeSomeNudity:      true,
+			ExcludeViolenceGore:    true,
+			ExcludeGeneralMature:   true,
+			ExcludeHentaiNSFWTag:   true,
+			ExcludeSexualNudityTag: true,
+		})
+	})
+	clearAllBtn := widget.NewButton("すべて解除", func() {
+		loadToChecks(config.NSFWExclusionConfig{
+			Configured: true,
+			Enabled:    false,
+		})
+	})
+
+	descHeader := widget.NewLabel("■ Steam 公式コンテンツディスクリプタ")
+	descHeader.TextStyle = fyne.TextStyle{Bold: true}
+	tagHeader := widget.NewLabel("■ Steam ユーザータグ")
+	tagHeader.TextStyle = fyne.TextStyle{Bold: true}
+
+	content := container.NewVBox(
+		note,
+		widget.NewSeparator(),
+		enabledCheck,
+		widget.NewSeparator(),
+		descHeader,
+		adultOnlyCheck,
+		freqNudityCheck,
+		someNudityCheck,
+		violenceCheck,
+		generalMatureCheck,
+		widget.NewSeparator(),
+		tagHeader,
+		hentaiTagCheck,
+		sexualTagCheck,
+		widget.NewSeparator(),
+		container.NewHBox(resetBtn, selectAllBtn, clearAllBtn),
+	)
+
+	d := dialog.NewCustomConfirm("NSFW・成人向け除外設定", "保存", "キャンセル", content, func(ok bool) {
+		if !ok {
+			return
+		}
+		u.applyExclusionConfig(config.NSFWExclusionConfig{
+			Configured:             true,
+			Enabled:                enabledCheck.Checked,
+			ExcludeAdultOnly:       adultOnlyCheck.Checked,
+			ExcludeFrequentNudity:  freqNudityCheck.Checked,
+			ExcludeSomeNudity:      someNudityCheck.Checked,
+			ExcludeViolenceGore:    violenceCheck.Checked,
+			ExcludeGeneralMature:   generalMatureCheck.Checked,
+			ExcludeHentaiNSFWTag:   hentaiTagCheck.Checked,
+			ExcludeSexualNudityTag: sexualTagCheck.Checked,
+		})
+	}, u.window)
+	d.Resize(fyne.NewSize(460, 480))
+	d.Show()
+}
+
 func (u *AppUI) showAccountSettingsDialog() {
 	apiEntry := newASCIIEntry(u.window)
 	apiEntry.Password = true
@@ -2437,6 +2898,9 @@ func (u *AppUI) saveAndVerifyAccount(rawKey, rawSteam string) {
 		u.ownedSet = make(map[int]bool)
 		u.wishlistSet = make(map[int]bool)
 		u.wishlistEntries = nil
+		u.ownedEntriesCache = nil
+		u.ownedOnSaleCache = nil
+		u.ownedScanCursor = 0
 		u.userMu.Unlock()
 
 		fyne.Do(func() {
@@ -2560,6 +3024,58 @@ func (u *AppUI) updatePagerControls(busy bool) {
 	if step <= 0 {
 		step = 100
 	}
+
+	if u.isOwnedMode() {
+		u.userMu.RLock()
+		scanned := u.ownedScanCursor
+		totalOwned := len(u.ownedEntriesCache)
+		totalFound := len(u.ownedOnSaleCache)
+		u.userMu.RUnlock()
+
+		curPage := (u.currentOffset / step) + 1
+		rangeStart := u.currentOffset + 1
+		rangeEnd := u.nextFetchOffset
+		hasMore := u.nextFetchOffset < totalFound || scanned < totalOwned
+
+		if rangeEnd == 0 {
+			if totalOwned > 0 {
+				u.pageLabel.SetText(fmt.Sprintf("ページ 1 (セール該当なし / 所持%d本確認済)", scanned))
+			} else {
+				u.pageLabel.SetText("ページ 1 / 1")
+			}
+		} else if scanned < totalOwned {
+			u.pageLabel.SetText(fmt.Sprintf("ページ %d (%d〜%d件 / 所持%d本中%d本確認済)", curPage, rangeStart, rangeEnd, totalOwned, scanned))
+		} else {
+			totalPages := (totalFound + step - 1) / step
+			if totalPages < 1 {
+				totalPages = 1
+			}
+			u.pageLabel.SetText(fmt.Sprintf("ページ %d / %d (%d〜%d件 / セール全%s件)", curPage, totalPages, rangeStart, rangeEnd, formatCommaInt(totalFound)))
+		}
+
+		if busy {
+			u.firstPageBtn.Disable()
+			u.prevPageBtn.Disable()
+			u.nextPageBtn.Disable()
+			u.loadMoreBtn.Disable()
+			return
+		}
+		if u.currentOffset > 0 {
+			u.firstPageBtn.Enable()
+			u.prevPageBtn.Enable()
+		} else {
+			u.firstPageBtn.Disable()
+			u.prevPageBtn.Disable()
+		}
+		if hasMore {
+			u.nextPageBtn.Enable()
+			u.loadMoreBtn.Enable()
+		} else {
+			u.nextPageBtn.Disable()
+			u.loadMoreBtn.Disable()
+		}
+		return
+	}
 	totalPages := 1
 	if u.totalMatching > 0 {
 		totalPages = (u.totalMatching + step - 1) / step
@@ -2606,11 +3122,13 @@ func (u *AppUI) updatePagerControls(busy bool) {
 func (u *AppUI) selectedSteamSort() int {
 	switch u.sortSelect.Selected {
 	case "トップセラー (Steam)":
-		return 11
+		return steam.SortTopSellers
 	case "新着トレンド (Steam)":
-		return 20
+		return steam.SortNewAndTrending
+	case "名前順 (Steam)":
+		return steam.SortAlphabetical
 	default:
-		return 10
+		return steam.SortRelevance
 	}
 }
 

@@ -147,12 +147,29 @@ func (c *Client) VerifyUser(ctx context.Context, apiKey, steamID64 string) (*Pla
 // FetchOwnedGames retrieves the set of Steam AppIDs owned by the user.
 // Requires a valid Steam Web API key and public game details on the Steam profile.
 func (c *Client) FetchOwnedGames(ctx context.Context, apiKey, steamID64 string) (map[int]bool, error) {
+	entries, err := c.FetchOwnedGamesDetailed(ctx, apiKey, steamID64)
+	if err != nil {
+		return nil, err
+	}
+	owned := make(map[int]bool, len(entries))
+	for _, g := range entries {
+		if g.AppID > 0 {
+			owned[g.AppID] = true
+		}
+	}
+	return owned, nil
+}
+
+// FetchOwnedGamesDetailed retrieves all games owned by the user including AppID, Name, and Playtime.
+// Requires a valid Steam Web API key and public game details on the Steam profile.
+func (c *Client) FetchOwnedGamesDetailed(ctx context.Context, apiKey, steamID64 string) ([]OwnedGameEntry, error) {
 	if strings.TrimSpace(apiKey) == "" || strings.TrimSpace(steamID64) == "" {
-		return map[int]bool{}, nil
+		return nil, nil
 	}
 	params := url.Values{}
 	params.Set("key", strings.TrimSpace(apiKey))
 	params.Set("steamid", strings.TrimSpace(steamID64))
+	params.Set("include_appinfo", "true")
 	params.Set("include_played_free_games", "true")
 	params.Set("format", "json")
 
@@ -178,23 +195,22 @@ func (c *Client) FetchOwnedGames(ctx context.Context, apiKey, steamID64 string) 
 
 	var parsed struct {
 		Response struct {
-			GameCount int `json:"game_count"`
-			Games     []struct {
-				AppID int `json:"appid"`
-			} `json:"games"`
+			GameCount int              `json:"game_count"`
+			Games     []OwnedGameEntry `json:"games"`
 		} `json:"response"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("decode owned games: %w", err)
 	}
 
-	owned := make(map[int]bool, len(parsed.Response.Games))
+	out := make([]OwnedGameEntry, 0, len(parsed.Response.Games))
 	for _, g := range parsed.Response.Games {
 		if g.AppID > 0 {
-			owned[g.AppID] = true
+			g.Name = unescapeSteamText(g.Name)
+			out = append(out, g)
 		}
 	}
-	return owned, nil
+	return out, nil
 }
 
 // FetchWishlist retrieves all wishlist entries for the user via IWishlistService/GetWishlist/v1.
@@ -239,6 +255,11 @@ func (c *Client) FetchWishlist(ctx context.Context, apiKey, steamID64 string) ([
 // FetchStoreItems batch-fetches detailed JP store metadata for arbitrary AppIDs (e.g., an entire wishlist)
 // using IStoreBrowseService/GetItems/v1 in chunks of 50 AppIDs per request.
 func (c *Client) FetchStoreItems(ctx context.Context, appIDs []int, apiKey string, includeNonDiscounted bool) ([]GameItem, error) {
+	return c.FetchStoreItemsWithExclusion(ctx, appIDs, apiKey, includeNonDiscounted, ContentExclusion{})
+}
+
+// FetchStoreItemsWithExclusion batch-fetches store metadata and omits items matching exclusion rules.
+func (c *Client) FetchStoreItemsWithExclusion(ctx context.Context, appIDs []int, apiKey string, includeNonDiscounted bool, exclusion ContentExclusion) ([]GameItem, error) {
 	if len(appIDs) == 0 {
 		return nil, nil
 	}
@@ -246,6 +267,7 @@ func (c *Client) FetchStoreItems(ctx context.Context, appIDs []int, apiKey strin
 	const batchSize = 50
 	out := make([]GameItem, 0, len(appIDs))
 	seen := make(map[int]bool, len(appIDs))
+	skipMatureShots := exclusion.IsActive()
 
 	for start := 0; start < len(appIDs); start += batchSize {
 		end := start + batchSize
@@ -318,7 +340,10 @@ func (c *Client) FetchStoreItems(ctx context.Context, appIDs []int, apiKey strin
 		}
 
 		for _, si := range apiResp.Response.StoreItems {
-			item, ok := convertStoreItem(si, includeNonDiscounted)
+			if exclusion.MatchesExcluded(si.ContentDescriptorIDs, si.TagIDs) {
+				continue
+			}
+			item, ok := convertStoreItem(si, includeNonDiscounted, skipMatureShots)
 			if ok {
 				out = append(out, item)
 			}
@@ -328,7 +353,7 @@ func (c *Client) FetchStoreItems(ctx context.Context, appIDs []int, apiKey strin
 	return out, nil
 }
 
-func convertStoreItem(si storeItemDTO, includeNonDiscounted bool) (GameItem, bool) {
+func convertStoreItem(si storeItemDTO, includeNonDiscounted bool, skipMatureScreenshots bool) (GameItem, bool) {
 	if si.AppID == 0 || !si.Visible {
 		return GameItem{}, false
 	}
@@ -370,7 +395,7 @@ func convertStoreItem(si storeItemDTO, includeNonDiscounted bool) (GameItem, boo
 			shotsRaw = append(shotsRaw, shotEntry{filename: s.Filename, ordinal: s.Ordinal})
 		}
 	}
-	if len(shotsRaw) < 4 {
+	if !skipMatureScreenshots && len(shotsRaw) < 4 {
 		for _, s := range si.Screenshots.Mature {
 			if s.Filename != "" {
 				shotsRaw = append(shotsRaw, shotEntry{filename: s.Filename, ordinal: s.Ordinal})
@@ -394,12 +419,13 @@ func convertStoreItem(si storeItemDTO, includeNonDiscounted bool) (GameItem, boo
 		containsInt(si.Categories.FeatureCategoryIDs, 53)
 
 	return GameItem{
-		AppID:               si.AppID,
-		Name:                unescapeSteamText(si.Name),
-		ShortDescription:    unescapeSteamText(si.BasicInfo.ShortDescription),
-		Developers:          devs,
-		Publishers:          pubs,
-		TagIDs:              si.TagIDs,
+		AppID:                si.AppID,
+		Name:                 unescapeSteamText(si.Name),
+		ShortDescription:     unescapeSteamText(si.BasicInfo.ShortDescription),
+		Developers:           devs,
+		Publishers:           pubs,
+		TagIDs:               si.TagIDs,
+		ContentDescriptorIDs: si.ContentDescriptorIDs,
 		OriginalPriceCents:  origCents,
 		FinalPriceCents:     finalCents,
 		FormattedOriginal:   si.BestPurchaseOption.FormattedOriginalPrice,

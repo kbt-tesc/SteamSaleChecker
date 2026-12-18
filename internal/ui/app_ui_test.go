@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/color"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -558,5 +559,148 @@ func TestApplyRefreshedPriceAndBadges(t *testing.T) {
 	}
 	if got := strings.Join(saleEnded.Badges, ","); got != "日本語対応,神ゲー" {
 		t.Fatalf("expected 日本語対応 and custom badge preserved when sale ended, got %q", got)
+	}
+}
+
+func TestExclusionDialogOwnedOnSaleModeAndNameSort(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	a.Settings().SetTheme(NewJapaneseTheme())
+
+	dataDir := t.TempDir()
+	appUI := NewAppUI(a, dataDir)
+
+	// 1. Default NSFW exclusion must be ON with 3 active rules
+	if got := appUI.excludeBtn.Text; got != "除外(ON:3)" {
+		t.Fatalf("expected default excludeBtn label '除外(ON:3)', got %q", got)
+	}
+
+	// Open the exclusion dialog via button tap and verify overlay opens cleanly
+	appUI.excludeBtn.OnTapped()
+	if len(appUI.Window().Canvas().Overlays().List()) == 0 {
+		t.Fatalf("expected exclusion settings dialog overlay")
+	}
+	appUI.Window().Canvas().Overlays().Remove(appUI.Window().Canvas().Overlays().Top())
+
+	// Populate already-fetched games including an NSFW item
+	appUI.ownedSet = map[int]bool{10: true, 20: true}
+	appUI.allGames = []classifiedGame{
+		{
+			Game: steam.GameItem{
+				AppID:                20,
+				Name:                 "Zelda-like Game",
+				DiscountPercent:      40,
+				ContentDescriptorIDs: []int{steam.ContentDescriptorAdultOnlySexual},
+			},
+			Origin: jpdev.Result{Origin: jpdev.OriginJP},
+		},
+		{
+			Game: steam.GameItem{
+				AppID:           10,
+				Name:            "Alpha Adventure",
+				DiscountPercent: 50,
+			},
+			Origin: jpdev.Result{Origin: jpdev.OriginForeign},
+		},
+	}
+	appUI.applyFiltersAndSort()
+	if len(appUI.filteredGames) != 2 {
+		t.Fatalf("expected 2 initial items, got %d", len(appUI.filteredGames))
+	}
+
+	// 2. Saving exclusion config must NOT affect already-fetched results, but persists & marks dirty
+	appUI.applyExclusionConfig(config.NSFWExclusionConfig{
+		Configured: true,
+		Enabled:    false,
+	})
+	if len(appUI.filteredGames) != 2 {
+		t.Fatalf("saving exclusion config must not mutate already-fetched filteredGames, got %d", len(appUI.filteredGames))
+	}
+	if !appUI.nsfwSettingsDirty {
+		t.Fatalf("expected nsfwSettingsDirty=true after saving exclusion config")
+	}
+	if got := appUI.excludeBtn.Text; got != "除外(OFF)" {
+		t.Fatalf("expected excludeBtn label '除外(OFF)', got %q", got)
+	}
+	reloaded, err := config.Load(filepath.Join(dataDir, "config.json"))
+	if err != nil || reloaded.NSFWExclusion.Enabled {
+		t.Fatalf("expected Enabled=false persisted, got %+v err=%v", reloaded, err)
+	}
+
+	// 3. Name sort maps to Steam SortAlphabetical (1) and sorts owned/wishlist lists alphabetically
+	appUI.viewModeSelect.Selected = viewModeOwnedOnSale
+	appUI.sortSelect.Selected = "名前順 (Steam)"
+	if got := appUI.selectedSteamSort(); got != steam.SortAlphabetical {
+		t.Fatalf("expected selectedSteamSort=%d for 名前順 (Steam), got %d", steam.SortAlphabetical, got)
+	}
+
+	// 4. Owned-on-sale view must ignore hideOwnedCheck so owned games remain visible
+	appUI.hideOwnedCheck.SetChecked(true)
+	appUI.applyFiltersAndSort()
+	if len(appUI.filteredGames) != 2 {
+		t.Fatalf("expected 2 owned games visible even with hideOwnedCheck=true in owned mode, got %d", len(appUI.filteredGames))
+	}
+	if appUI.filteredGames[0].Game.Name != "Alpha Adventure" || appUI.filteredGames[1].Game.Name != "Zelda-like Game" {
+		t.Fatalf("expected alphabetical ordering in owned mode, got [%s, %s]", appUI.filteredGames[0].Game.Name, appUI.filteredGames[1].Game.Name)
+	}
+
+	// 5. Owned-on-sale pager enables next/loadMore while unscanned owned entries remain
+	appUI.ownedEntriesCache = make([]steam.OwnedGameEntry, 200)
+	appUI.ownedOnSaleCache = appUI.allGames
+	appUI.ownedScanCursor = 100
+	appUI.currentOffset = 0
+	appUI.nextFetchOffset = 2
+	appUI.updatePagerControls(false)
+	if appUI.nextPageBtn.Disabled() || appUI.loadMoreBtn.Disabled() {
+		t.Fatalf("expected next/loadMore enabled while ownedScanCursor < len(ownedEntriesCache)")
+	}
+	if !strings.Contains(appUI.pageLabel.Text, "所持200本中100本確認済") {
+		t.Fatalf("unexpected owned pager label: %q", appUI.pageLabel.Text)
+	}
+}
+
+func TestColorPickerBrightnessBar(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	a.Settings().SetTheme(NewJapaneseTheme())
+
+	w := a.NewWindow("color-picker-test")
+	initial := parseUIHexColor("#128876", color.NRGBA{A: 255})
+	_, st := buildColorPickerDialog(w, initial, nil)
+
+	if st.currentHex() != "#128876" {
+		t.Fatalf("expected initial hex #128876, got %s", st.currentHex())
+	}
+	origHue, origSat := st.hue, st.sat
+
+	// Drag brightness slider darker (15%) -> color gets darker while preserving hue & saturation
+	st.brightSlider.SetValue(15)
+	darker := st.currentColor()
+	if darker.R >= initial.R && darker.G >= initial.G && darker.B >= initial.B {
+		t.Fatalf("expected darker color at 15%% brightness, got %+v vs initial %+v", darker, initial)
+	}
+	if st.hue != origHue || st.sat != origSat {
+		t.Fatalf("expected hue/sat preserved when sliding brightness: got (%v,%v) want (%v,%v)", st.hue, st.sat, origHue, origSat)
+	}
+
+	// Drag brightness slider to 0% (black) then back up to 80% (light pastel) -> hue & saturation still intact!
+	st.brightSlider.SetValue(0)
+	if st.currentHex() != "#000000" {
+		t.Fatalf("expected #000000 at 0%% brightness, got %s", st.currentHex())
+	}
+	st.brightSlider.SetValue(80)
+	lighter := st.currentColor()
+	if lighter.R <= initial.R || lighter.G <= initial.G || lighter.B <= initial.B {
+		t.Fatalf("expected lighter color at 80%% brightness, got %+v vs initial %+v", lighter, initial)
+	}
+	if st.brightValLabel.Text != "80%" {
+		t.Fatalf("expected brightValLabel '80%%', got %q", st.brightValLabel.Text)
+	}
+
+	// Tap brightness gradient bar directly at 50%
+	st.brightBar.Resize(fyne.NewSize(200, 24))
+	st.brightBar.Tapped(&fyne.PointEvent{Position: fyne.NewPos(100, 12)})
+	if st.brightValLabel.Text != "50%" {
+		t.Fatalf("expected 50%% after tapping midpoint of brightness bar, got %q", st.brightValLabel.Text)
 	}
 }

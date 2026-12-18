@@ -10,7 +10,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -424,17 +423,10 @@ func newColorHexField(w fyne.Window, defaultHex string, onChange func()) *colorH
 
 	f.swatch = newColorSwatchButton(parseUIHexColor(defaultHex, color.NRGBA{R: 60, G: 72, B: 88, A: 255}), func() {
 		curCol := parseUIHexColor(f.entry.Text, parseUIHexColor(defaultHex, color.NRGBA{R: 76, G: 107, B: 34, A: 255}))
-		picker := dialog.NewColorPicker("カラー選択", "色を選択してください", func(c color.Color) {
-			if c == nil {
-				return
-			}
-			n := color.NRGBAModel.Convert(c).(color.NRGBA)
+		showColorPickerDialog(w, curCol, func(n color.NRGBA) {
 			hex := fmt.Sprintf("#%02X%02X%02X", n.R, n.G, n.B)
 			f.SetText(hex)
-		}, w)
-		picker.Advanced = true
-		picker.SetColor(curCol)
-		picker.Show()
+		})
 	})
 
 	f.resetBtn = widget.NewButtonWithIcon("", theme.ContentUndoIcon(), func() {

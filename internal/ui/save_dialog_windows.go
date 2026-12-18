@@ -72,16 +72,18 @@ type openFileNameW struct {
 
 // defaultDocumentsDir returns the user's Windows "Documents" (マイドキュメント) folder.
 func defaultDocumentsDir() string {
-	var pPath uintptr
+	var pPath *uint16
 	r1, _, _ := procSHGetKnownFolderPath.Call(
 		uintptr(unsafe.Pointer(&folderIDDocuments)),
 		0,
 		0,
 		uintptr(unsafe.Pointer(&pPath)),
 	)
-	if r1 == 0 && pPath != 0 {
-		defer procCoTaskMemFree.Call(pPath)
-		dir := utf16PtrToString((*uint16)(unsafe.Pointer(pPath)))
+	if r1 == 0 && pPath != nil {
+		defer func() {
+			procCoTaskMemFree.Call(uintptr(unsafe.Pointer(pPath)))
+		}()
+		dir := utf16PtrToString(pPath)
 		if dir != "" {
 			return dir
 		}

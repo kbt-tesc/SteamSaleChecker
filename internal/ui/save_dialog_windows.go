@@ -44,6 +44,14 @@ var folderIDDocuments = winGUID{
 	Data4: [8]byte{0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7},
 }
 
+// FOLDERID_Downloads = {374DE290-123F-4565-9164-39C4925E467B}
+var folderIDDownloads = winGUID{
+	Data1: 0x374DE290,
+	Data2: 0x123F,
+	Data3: 0x4565,
+	Data4: [8]byte{0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B},
+}
+
 type openFileNameW struct {
 	lStructSize       uint32
 	hwndOwner         uintptr
@@ -70,11 +78,10 @@ type openFileNameW struct {
 	flagsEx           uint32
 }
 
-// defaultDocumentsDir returns the user's Windows "Documents" (マイドキュメント) folder.
-func defaultDocumentsDir() string {
+func knownFolderDir(guid *winGUID, fallbackSubdir string) string {
 	var pPath *uint16
 	r1, _, _ := procSHGetKnownFolderPath.Call(
-		uintptr(unsafe.Pointer(&folderIDDocuments)),
+		uintptr(unsafe.Pointer(guid)),
 		0,
 		0,
 		uintptr(unsafe.Pointer(&pPath)),
@@ -89,13 +96,23 @@ func defaultDocumentsDir() string {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, "Documents")
+		cand := filepath.Join(home, fallbackSubdir)
 		if info, err := os.Stat(cand); err == nil && info.IsDir() {
 			return cand
 		}
 		return home
 	}
 	return "."
+}
+
+// defaultDocumentsDir returns the user's Windows "Documents" (マイドキュメント) folder.
+func defaultDocumentsDir() string {
+	return knownFolderDir(&folderIDDocuments, "Documents")
+}
+
+// defaultDownloadsDir returns the user's Windows "Downloads" (ダウンロード) folder.
+func defaultDownloadsDir() string {
+	return knownFolderDir(&folderIDDownloads, "Downloads")
 }
 
 func utf16PtrToString(p *uint16) string {
@@ -115,6 +132,16 @@ func utf16PtrToString(p *uint16) string {
 // showNativeSavePNGDialog opens the standard Windows Explorer Save As dialog
 // with "Documents" (マイドキュメント) as the default folder.
 func showNativeSavePNGDialog(win fyne.Window, defaultFileName string, onChosen func(path string)) {
+	showNativeSaveFileDialog(win, defaultDocumentsDir(), defaultFileName, ".png", "PNG として保存", "PNG 画像 (*.png)", "*.png", onChosen, nil)
+}
+
+// showNativeSaveMP4Dialog opens the standard Windows Explorer Save As dialog
+// with "Downloads" (ダウンロード) as the default folder for saving Steam trailers.
+func showNativeSaveMP4Dialog(win fyne.Window, defaultFileName string, onChosen func(path string), onCancel func()) {
+	showNativeSaveFileDialog(win, defaultDownloadsDir(), defaultFileName, ".mp4", "トレーラー動画を保存", "MP4 動画 (*.mp4)", "*.mp4", onChosen, onCancel)
+}
+
+func showNativeSaveFileDialog(win fyne.Window, initDir, defaultFileName, ext, title, filterLabel, filterPattern string, onChosen func(path string), onCancel func()) {
 	var hwnd uintptr
 	if nw, ok := win.(driver.NativeWindow); ok {
 		nw.RunNative(func(ctx any) {
@@ -124,10 +151,10 @@ func showNativeSavePNGDialog(win fyne.Window, defaultFileName string, onChosen f
 		})
 	}
 
-	initDir := defaultDocumentsDir()
-	if !strings.HasSuffix(strings.ToLower(defaultFileName), ".png") {
-		defaultFileName += ".png"
+	if !strings.HasSuffix(strings.ToLower(defaultFileName), strings.ToLower(ext)) {
+		defaultFileName += ext
 	}
+	defExt := strings.TrimPrefix(ext, ".")
 
 	go func() {
 		buf := make([]uint16, 4096)
@@ -135,10 +162,10 @@ func showNativeSavePNGDialog(win fyne.Window, defaultFileName string, onChosen f
 		copy(buf, initName)
 
 		// Double-null-terminated Win32 filter string.
-		filter := utf16DoubleNull("PNG 画像 (*.png)", "*.png", "すべてのファイル (*.*)", "*.*")
-		titlePtr, _ := syscall.UTF16PtrFromString("PNG として保存")
+		filter := utf16DoubleNull(filterLabel, filterPattern, "すべてのファイル (*.*)", "*.*")
+		titlePtr, _ := syscall.UTF16PtrFromString(title)
 		initDirPtr, _ := syscall.UTF16PtrFromString(initDir)
-		defExtPtr, _ := syscall.UTF16PtrFromString("png")
+		defExtPtr, _ := syscall.UTF16PtrFromString(defExt)
 
 		ofn := openFileNameW{
 			lStructSize:     uint32(unsafe.Sizeof(openFileNameW{})),
@@ -155,14 +182,20 @@ func showNativeSavePNGDialog(win fyne.Window, defaultFileName string, onChosen f
 
 		ret, _, _ := procGetSaveFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
 		if ret == 0 {
+			if onCancel != nil {
+				fyne.Do(onCancel)
+			}
 			return // User cancelled
 		}
 		chosen := syscall.UTF16ToString(buf)
 		if chosen == "" {
+			if onCancel != nil {
+				fyne.Do(onCancel)
+			}
 			return
 		}
 		if filepath.Ext(chosen) == "" {
-			chosen += ".png"
+			chosen += ext
 		}
 		fyne.Do(func() {
 			if onChosen != nil {

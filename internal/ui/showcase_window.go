@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -179,7 +181,17 @@ func newShowcaseWindow(owner *AppUI) *showcaseWindow {
 	sw.loadActiveListToUI()
 
 	w.SetOnClosed(func() {
+		sw.renderMu.Lock()
+		sw.renderedImg = nil
+		sw.renderMu.Unlock()
+		if sw.previewImg != nil {
+			sw.previewImg.Image = nil
+		}
 		owner.showcaseWin = nil
+		go func() {
+			runtime.GC()
+			debug.FreeOSMemory()
+		}()
 	})
 	return sw
 }
@@ -1085,9 +1097,7 @@ func (sw *showcaseWindow) scheduleRender() {
 			if it.ThumbURL == "" {
 				return nil
 			}
-			sw.owner.imgMu.RLock()
-			cached := sw.owner.imgCache[it.ThumbURL]
-			sw.owner.imgMu.RUnlock()
+			cached, _ := sw.owner.imgCache.Get(it.ThumbURL)
 			return cached
 		})
 
@@ -1151,9 +1161,7 @@ func (sw *showcaseWindow) exportPNG() {
 				if it.ThumbURL == "" {
 					return nil
 				}
-				sw.owner.imgMu.RLock()
-				cached := sw.owner.imgCache[it.ThumbURL]
-				sw.owner.imgMu.RUnlock()
+				cached, _ := sw.owner.imgCache.Get(it.ThumbURL)
 				return cached
 			}, func(ratio float64, stage string) {
 				v := 0.05 + ratio*0.65

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,6 +109,7 @@ func (s *LocalTrailerServer) ensureStarted() (string, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/player", s.handlePlayer)
 	mux.HandleFunc("/hls", s.handleHLSProxy)
+	mux.HandleFunc("/download", s.handleDownload)
 	mux.HandleFunc("/window-size", s.handleWindowSize)
 
 	srv := &http.Server{Handler: mux}
@@ -238,6 +240,88 @@ func (s *LocalTrailerServer) handleWindowSize(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *LocalTrailerServer) handleDownload(w http.ResponseWriter, r *http.Request) {
+	hlsRaw := r.URL.Query().Get("hls")
+	mp4Raw := r.URL.Query().Get("mp4")
+	name := r.URL.Query().Get("name")
+	fileName := SanitizeTrailerFilename(name, "")
+
+	var allowedMP4, allowedHLS string
+	if mp4Raw != "" {
+		if u, ok := isAllowedSteamMediaURL(mp4Raw); ok {
+			allowedMP4 = u.String()
+		}
+	}
+	if hlsRaw != "" {
+		if u, ok := isAllowedSteamMediaURL(hlsRaw); ok {
+			allowedHLS = u.String()
+		}
+	}
+	if allowedMP4 == "" && allowedHLS == "" {
+		http.Error(w, "保存可能な動画URLが見つかりませんでした", http.StatusBadRequest)
+		return
+	}
+
+	disposition := fmt.Sprintf(`attachment; filename="steam_trailer.mp4"; filename*=UTF-8''%s`, url.PathEscape(fileName))
+
+	// Fast path: stream direct MP4 without buffering to disk.
+	if allowedMP4 != "" {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, allowedMP4, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", "SteamSaleChecker/0.1")
+			cli := &http.Client{Timeout: 5 * time.Minute}
+			resp, err := cli.Do(req)
+			if err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					w.Header().Set("Content-Type", "video/mp4")
+					w.Header().Set("Content-Disposition", disposition)
+					if cl := resp.Header.Get("Content-Length"); cl != "" {
+						w.Header().Set("Content-Length", cl)
+					}
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.Copy(w, resp.Body)
+					return
+				}
+			}
+		}
+		if allowedHLS == "" {
+			http.Error(w, "MP4 動画の取得に失敗しました", http.StatusBadGateway)
+			return
+		}
+	}
+
+	// HLS path: lossless remux to temp MP4 via ffmpeg, then stream back.
+	tmpFile, err := os.CreateTemp("", "ssc_trailer_*.mp4")
+	if err != nil {
+		http.Error(w, "一時ファイルの作成に失敗しました: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
+
+	if _, err := DownloadTrailer(r.Context(), MovieItem{HLSURL: allowedHLS}, tmpPath); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		http.Error(w, "生成した動画を開けませんでした: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Disposition", disposition)
+	if st, err := f.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
 func (s *LocalTrailerServer) handlePlayer(w http.ResponseWriter, r *http.Request) {
 	hlsRaw := r.URL.Query().Get("hls")
 	mp4Raw := r.URL.Query().Get("mp4")
@@ -260,9 +344,26 @@ func (s *LocalTrailerServer) handlePlayer(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	storeLinkHTML := ""
+	dlURL := ""
+	dlFileName := SanitizeTrailerFilename(title, "")
+	if hlsProxied != "" || mp4Proxied != "" {
+		dq := url.Values{}
+		if hlsRaw != "" {
+			dq.Set("hls", hlsRaw)
+		}
+		if mp4Raw != "" {
+			dq.Set("mp4", mp4Raw)
+		}
+		dq.Set("name", title)
+		dlURL = "/download?" + dq.Encode()
+	}
+
+	actionsHTML := ""
+	if dlURL != "" {
+		actionsHTML += `<button type="button" class="btn btn-save" id="dlBtn">⬇ 動画を保存 (.mp4)</button>`
+	}
 	if storeURL != "" {
-		storeLinkHTML = fmt.Sprintf(`<a class="btn" href="%s" target="_blank" rel="noopener">Steamストアを開く</a>`, html.EscapeString(storeURL))
+		actionsHTML += fmt.Sprintf(`<a class="btn" href="%s" target="_blank" rel="noopener">Steamストアを開く</a>`, html.EscapeString(storeURL))
 	}
 
 	targetW, targetH := TrailerWindowSize()
@@ -280,7 +381,10 @@ func (s *LocalTrailerServer) handlePlayer(w http.ResponseWriter, r *http.Request
   .hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; }
   h1 { font-size: 15px; margin: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-  .btn { background: #1a9fff; color: #fff; text-decoration: none; padding: 5px 11px; border-radius: 4px; font-size: 12px; white-space: nowrap; border: none; cursor: pointer; }
+  .btn { background: #1a9fff; color: #fff; text-decoration: none; padding: 5px 11px; border-radius: 4px; font-size: 12px; white-space: nowrap; border: none; cursor: pointer; font-family: inherit; }
+  .btn-save { background: #2d7a46; }
+  .btn-save:hover:not(:disabled) { background: #369354; }
+  .btn:disabled { opacity: 0.55; cursor: default; }
   .stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; border-radius: 6px; overflow: hidden; }
   video { width: 100%%; height: 100%%; object-fit: contain; background: #000; }
   .foot { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #8fa9bc; flex-shrink: 0; }
@@ -299,10 +403,45 @@ func (s *LocalTrailerServer) handlePlayer(w http.ResponseWriter, r *http.Request
 <script>
 const video = document.getElementById('v');
 const msg = document.getElementById('msg');
+const dlBtn = document.getElementById('dlBtn');
 const hlsSrc = %q;
 const mp4Src = %q;
+const dlURL = %q;
+const dlFileName = %q;
 const targetW = %d;
 const targetH = %d;
+
+if (dlBtn && dlURL) {
+  dlBtn.addEventListener('click', async () => {
+    dlBtn.disabled = true;
+    const origText = dlBtn.textContent;
+    dlBtn.textContent = '保存準備中...';
+    msg.textContent = 'MP4 動画を準備・ダウンロード中...';
+    try {
+      const resp = await fetch(dlURL);
+      if (!resp.ok) {
+        const errText = (await resp.text()).trim() || ('HTTP ' + resp.status);
+        msg.textContent = '保存失敗: ' + errText;
+        return;
+      }
+      const blob = await resp.blob();
+      const objURL = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objURL;
+      a.download = dlFileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objURL), 10000);
+      msg.textContent = '動画の保存を開始しました (' + dlFileName + ')';
+    } catch (e) {
+      msg.textContent = '保存エラー: ' + (e && e.message ? e.message : e);
+    } finally {
+      dlBtn.disabled = false;
+      dlBtn.textContent = origText;
+    }
+  });
+}
 
 // Apply remembered size even when the browser reuses an existing process.
 try {
@@ -374,5 +513,5 @@ function play() {
 play();
 </script>
 </body>
-</html>`, html.EscapeString(title), html.EscapeString(title), storeLinkHTML, hlsProxied, mp4Proxied, targetW, targetH)
+</html>`, html.EscapeString(title), html.EscapeString(title), actionsHTML, hlsProxied, mp4Proxied, dlURL, dlFileName, targetW, targetH)
 }

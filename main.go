@@ -32,6 +32,14 @@ func resolveDataDir() string {
 }
 
 func main() {
+	// Tune Go GC for lower desktop resident memory footprint unless user overrides via env vars.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(256 << 20) // Soft 256 MiB heap limit
+	}
+
 	dataDir := resolveDataDir()
 
 	defer func() {

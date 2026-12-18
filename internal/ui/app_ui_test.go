@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"image/color"
 	"path/filepath"
 	"strings"
@@ -739,5 +740,64 @@ func TestPriceLowDropdownFilter(t *testing.T) {
 	appUI.priceLowSelect.SetSelected("最安値＋更新")
 	if len(appUI.filteredGames) != 2 || appUI.filteredGames[0].Game.AppID != 1 || appUI.filteredGames[1].Game.AppID != 2 {
 		t.Fatalf("expected AppID 1 & 2 for 最安値＋更新, got %+v", appUI.filteredGames)
+	}
+}
+
+func TestDetailVideoSaveButtonVisibilityAndImageLRUCache(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	a.Settings().SetTheme(NewJapaneseTheme())
+
+	appUI := NewAppUI(a, t.TempDir())
+	appUI.setDetailMediaItems([]detailMediaItem{
+		{ThumbURL: "https://example.invalid/header.jpg", FullURL: "https://example.invalid/header.jpg", IsVideo: false},
+		{ThumbURL: "https://example.invalid/mv.jpg", IsVideo: true, Movie: steam.MovieItem{ID: 1, Name: "Trailer 1", MP4URL: "https://video.akamai.steamstatic.com/a.mp4"}},
+	})
+	if appUI.detailVideoActions.Visible() {
+		t.Fatalf("expected video action buttons hidden when image is selected")
+	}
+
+	appUI.selectDetailMedia(1)
+	if !appUI.detailVideoActions.Visible() {
+		t.Fatalf("expected video action buttons visible when video is selected")
+	}
+	if appUI.detailSaveVideoBtn == nil || !strings.Contains(appUI.detailSaveVideoBtn.Text, "動画を保存") {
+		t.Fatalf("expected video save button label, got %v", appUI.detailSaveVideoBtn)
+	}
+
+	appUI.selectDetailMedia(0)
+	if appUI.detailVideoActions.Visible() {
+		t.Fatalf("expected video action buttons hidden again after switching back to image")
+	}
+
+	// Verify byte-bounded LRU image cache evicts least-recently-used entries
+	// Each 100x100 NRGBA = 40,000 bytes; cap at 90,000 bytes => keeps at most 2 images
+	cache := newImageLRUCache(10, 90000)
+	mkImg := func() image.Image { return image.NewNRGBA(image.Rect(0, 0, 100, 100)) }
+	cache.Put("a", mkImg())
+	cache.Put("b", mkImg())
+	// Touch "a" so "b" becomes least-recently-used
+	if _, ok := cache.Get("a"); !ok {
+		t.Fatalf("expected cache hit for a")
+	}
+	cache.Put("c", mkImg())
+	if cache.Len() != 2 || cache.TotalBytes() > 90000 {
+		t.Fatalf("expected byte-bounded cache len=2 bytes<=90000, got len=%d bytes=%d", cache.Len(), cache.TotalBytes())
+	}
+	if _, ok := cache.Get("b"); ok {
+		t.Fatalf("expected least-recently-used entry b to be evicted")
+	}
+	if _, ok := cache.Get("a"); !ok {
+		t.Fatalf("expected recently touched entry a to remain cached")
+	}
+
+	// Verify oversized images are downscaled to max width
+	wide := image.NewNRGBA(image.Rect(0, 0, 1920, 1080))
+	shrunk := downscaleImageToMaxWidth(wide, maxCachedImageWidth)
+	if shrunk.Bounds().Dx() != maxCachedImageWidth || shrunk.Bounds().Dy() != 405 {
+		t.Fatalf("expected 1920x1080 downscaled to %dx405, got %v", maxCachedImageWidth, shrunk.Bounds())
+	}
+	if estimateImageBytes(shrunk) >= estimateImageBytes(wide)/5 {
+		t.Fatalf("expected >80%% memory savings from downscaling: shrunk=%d wide=%d", estimateImageBytes(shrunk), estimateImageBytes(wide))
 	}
 }

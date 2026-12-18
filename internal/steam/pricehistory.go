@@ -77,10 +77,33 @@ func (p *PriceHistory) RecordedDateLabel() string {
 	return p.RecordedAt.Local().Format("2006-01-02")
 }
 
+const maxCachedPriceHistory = 1500
+
 // priceHistoryCache is embedded on Client to avoid redundant lookups.
 type priceHistoryCache struct {
 	mu    sync.RWMutex
 	items map[int]*PriceHistory
+	order []int
+}
+
+func (p *priceHistoryCache) putLocked(appID int, h *PriceHistory) {
+	if p.items == nil {
+		p.items = make(map[int]*PriceHistory)
+	}
+	if _, exists := p.items[appID]; !exists {
+		p.order = append(p.order, appID)
+		for len(p.order) > maxCachedPriceHistory {
+			evict := p.order[0]
+			p.order = p.order[1:]
+			delete(p.items, evict)
+		}
+		if cap(p.order) > maxCachedPriceHistory*2 {
+			trimmed := make([]int, len(p.order))
+			copy(trimmed, p.order)
+			p.order = trimmed
+		}
+	}
+	p.items[appID] = h
 }
 
 // CachedPriceHistory returns a cached PriceHistory entry if already fetched.
@@ -98,10 +121,7 @@ func (c *Client) CachedPriceHistory(appID int) (*PriceHistory, bool) {
 func (c *Client) SetCachedPriceHistory(appID int, h *PriceHistory) {
 	c.priceCache.mu.Lock()
 	defer c.priceCache.mu.Unlock()
-	if c.priceCache.items == nil {
-		c.priceCache.items = make(map[int]*PriceHistory)
-	}
-	c.priceCache.items[appID] = h
+	c.priceCache.putLocked(appID, h)
 }
 
 // FetchPriceHistory batch-fetches Steam JPY historical lowest prices and max discounts
@@ -148,15 +168,12 @@ func (c *Client) FetchPriceHistory(ctx context.Context, appIDs []int) (map[int]*
 		}
 
 		c.priceCache.mu.Lock()
-		if c.priceCache.items == nil {
-			c.priceCache.items = make(map[int]*PriceHistory)
-		}
 		for _, id := range chunk {
 			h, ok := fetched[id]
 			if !ok {
 				h = &PriceHistory{AppID: id, HasData: false}
 			}
-			c.priceCache.items[id] = h
+			c.priceCache.putLocked(id, h)
 			result[id] = h
 		}
 		c.priceCache.mu.Unlock()

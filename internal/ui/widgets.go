@@ -39,12 +39,16 @@ func newTappableThumb(placeholder image.Image, minSize fyne.Size, isVideo bool, 
 	t.border.StrokeColor = color.Transparent
 
 	if isVideo {
-		bg := canvas.NewRectangle(color.NRGBA{R: 16, G: 24, B: 34, A: 210})
+		bg := canvas.NewRectangle(color.NRGBA{R: 16, G: 24, B: 34, A: 215})
 		bg.CornerRadius = 4
-		txt := canvas.NewText("▶ 動画", color.NRGBA{R: 102, G: 192, B: 244, A: 255})
+		tri := canvas.NewImageFromImage(makePlayTriangleImage(18, 18))
+		tri.FillMode = canvas.ImageFillContain
+		tri.SetMinSize(fyne.NewSize(10, 10))
+		txt := canvas.NewText("動画", color.NRGBA{R: 102, G: 192, B: 244, A: 255})
 		txt.TextSize = 11
 		txt.TextStyle = fyne.TextStyle{Bold: true}
-		pill := container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(2, 2, 6, 6), txt))
+		row := container.NewHBox(container.NewCenter(tri), txt)
+		pill := container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(2, 2, 6, 6), row))
 		t.videoBadge = container.NewCenter(pill)
 	}
 
@@ -100,13 +104,17 @@ func newTappablePreview(placeholder image.Image, minSize fyne.Size, onTapped fun
 	img.FillMode = canvas.ImageFillContain
 	img.SetMinSize(minSize)
 
-	// Center play button overlay (shown only when a trailer is selected)
-	playBg := canvas.NewRectangle(color.NRGBA{R: 20, G: 30, B: 42, A: 205})
+	// Center play button overlay (shown only when a trailer is selected).
+	// Use a dedicated supersampled white play triangle image instead of Unicode "▶"
+	// so Windows emoji font metrics never shift the icon off-center.
+	playBg := canvas.NewRectangle(color.NRGBA{R: 16, G: 24, B: 34, A: 210})
 	playBg.CornerRadius = 26
+	playBg.StrokeColor = color.NRGBA{R: 255, G: 255, B: 255, A: 90}
+	playBg.StrokeWidth = 1.5
 	playBg.SetMinSize(fyne.NewSize(72, 52))
-	playIcon := canvas.NewText("▶", color.NRGBA{R: 255, G: 255, B: 255, A: 245})
-	playIcon.TextSize = 26
-	playIcon.TextStyle = fyne.TextStyle{Bold: true}
+	playIcon := canvas.NewImageFromImage(makePlayTriangleImage(48, 48))
+	playIcon.FillMode = canvas.ImageFillContain
+	playIcon.SetMinSize(fyne.NewSize(24, 24))
 	centerPlay := container.NewCenter(container.NewStack(playBg, container.NewCenter(playIcon)))
 	centerPlay.Hide()
 
@@ -146,9 +154,9 @@ func (p *tappablePreview) SetMode(hasMedia, isVideo bool, caption string) {
 	if isVideo {
 		p.centerPlay.Show()
 		if caption != "" {
-			p.hintText.Text = "▶ クリックで再生: " + caption
+			p.hintText.Text = "クリックで再生: " + caption
 		} else {
-			p.hintText.Text = "▶ クリックで動画を再生"
+			p.hintText.Text = "クリックで動画を再生"
 		}
 	} else {
 		p.centerPlay.Hide()
@@ -167,6 +175,48 @@ func (p *tappablePreview) Tapped(_ *fyne.PointEvent) {
 func (p *tappablePreview) CreateRenderer() fyne.WidgetRenderer {
 	padHint := container.New(layout.NewCustomPaddedLayout(6, 6, 8, 8), p.hintPill)
 	return widget.NewSimpleRenderer(container.NewStack(p.bg, p.img, p.centerPlay, padHint))
+}
+
+// makePlayTriangleImage draws a crisp 4x-supersampled white right-pointing play triangle,
+// optically centered inside (w x h) so it sits dead-center inside a circular/pill play button.
+func makePlayTriangleImage(w, h int) image.Image {
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	// Optical centering: shift triangle slightly right (+4% width) to match visual center of mass.
+	ax, ay := float64(w)*0.24, float64(h)*0.14
+	bx, by := float64(w)*0.24, float64(h)*0.86
+	cx, cy := float64(w)*0.86, float64(h)*0.50
+
+	edge := func(px, py, x1, y1, x2, y2 float64) float64 {
+		return (px-x1)*(y2-y1) - (py-y1)*(x2-x1)
+	}
+	inside := func(px, py float64) bool {
+		e1 := edge(px, py, ax, ay, bx, by)
+		e2 := edge(px, py, bx, by, cx, cy)
+		e3 := edge(px, py, cx, cy, ax, ay)
+		return (e1 >= 0 && e2 >= 0 && e3 >= 0) || (e1 <= 0 && e2 <= 0 && e3 <= 0)
+	}
+
+	const ss = 4
+	const totalSamples = ss * ss
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			hits := 0
+			for sy := 0; sy < ss; sy++ {
+				py := float64(y) + (float64(sy)+0.5)/float64(ss)
+				for sx := 0; sx < ss; sx++ {
+					px := float64(x) + (float64(sx)+0.5)/float64(ss)
+					if inside(px, py) {
+						hits++
+					}
+				}
+			}
+			if hits > 0 {
+				a := uint8((hits * 245) / totalSamples)
+				dst.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: a})
+			}
+		}
+	}
+	return dst
 }
 
 // cardSurface wraps content inside a subtle elevated rounded card container.

@@ -36,7 +36,6 @@ const (
 	viewModeWishlistOnSale = "ウィッシュリスト (セール中)"
 	viewModeWishlistAll    = "ウィッシュリスト (全件)"
 	viewModeOwnedOnSale    = "所持ゲーム (セール中)"
-	maxCachedImages        = 400
 )
 
 type classifiedGame struct {
@@ -177,10 +176,9 @@ type AppUI struct {
 	selectedIdx     int
 	initialLoaded   bool
 
-	// Image cache (URL -> decoded image.Image)
+	// Image cache (byte- and count-bounded LRU cache for thumbnails/previews)
 	imgMu       sync.RWMutex
-	imgCache    map[string]image.Image
-	imgOrder    []string
+	imgCache    *imageLRUCache
 	imgInFlight map[string]bool
 	imgSem      chan struct{}
 	placeholder image.Image
@@ -224,8 +222,12 @@ type AppUI struct {
 	pageLabel    *widget.Label
 
 	// Right Detail Pane
-	detailPreview    *tappablePreview
-	detailMedia      []detailMediaItem
+	detailPreview      *tappablePreview
+	detailVideoActions *fyne.Container
+	detailPlayVideoBtn *widget.Button
+	detailSaveVideoBtn *widget.Button
+	savingVideo        bool
+	detailMedia        []detailMediaItem
 	detailMediaIdx   int
 	detailAppIDShown int
 	detailThumbsBox  *fyne.Container
@@ -331,7 +333,7 @@ func NewAppUI(a fyne.App, dataDir string, th ...*JapaneseTheme) *AppUI {
 		tagIDByName:   make(map[string]int),
 		tagIDByOption: make(map[string]int),
 		selectedIdx:   -1,
-		imgCache:      make(map[string]image.Image),
+		imgCache:      newImageLRUCache(maxCachedImages, maxCachedImageBytes),
 		imgInFlight:   make(map[string]bool),
 		imgSem:        make(chan struct{}, 6),
 		placeholder:   makePlaceholderImage(196, 78),
@@ -922,6 +924,21 @@ func (u *AppUI) buildLayout() {
 		u.onPreviewTapped()
 	})
 
+	u.detailPlayVideoBtn = widget.NewButtonWithIcon("この動画を再生", theme.MediaPlayIcon(), func() {
+		if cg, ok := u.currentSelected(); ok && u.detailMediaIdx >= 0 && u.detailMediaIdx < len(u.detailMedia) && u.detailMedia[u.detailMediaIdx].IsVideo {
+			u.playTrailer(u.detailMedia[u.detailMediaIdx].Movie, cg.Game.Name, cg.Game.StoreURL)
+		}
+	})
+	u.detailPlayVideoBtn.Importance = widget.HighImportance
+
+	u.detailSaveVideoBtn = widget.NewButtonWithIcon("動画を保存 (.mp4)", theme.DownloadIcon(), func() {
+		if cg, ok := u.currentSelected(); ok && u.detailMediaIdx >= 0 && u.detailMediaIdx < len(u.detailMedia) && u.detailMedia[u.detailMediaIdx].IsVideo {
+			u.saveTrailer(u.detailMedia[u.detailMediaIdx].Movie, cg.Game.Name)
+		}
+	})
+	u.detailVideoActions = container.NewHBox(u.detailPlayVideoBtn, u.detailSaveVideoBtn)
+	u.detailVideoActions.Hide()
+
 	u.detailThumbsBox = container.New(newFlowWrapLayout(6, 6, 480))
 	u.detailThumbsBox.Hide()
 
@@ -1097,6 +1114,7 @@ func (u *AppUI) buildLayout() {
 	detailContent := container.New(layout.NewCustomPaddedLayout(6, 16, 10, 14),
 		container.NewVBox(
 			u.detailPreview,
+			u.detailVideoActions,
 			u.detailThumbsBox,
 			u.detailTitleRT,
 			u.detailMetaRow,
@@ -2235,8 +2253,20 @@ func (u *AppUI) selectDetailMedia(idx int) {
 	m := u.detailMedia[idx]
 	u.detailPreview.SetImage(u.getOrLoadImage(m.ThumbURL))
 	u.detailPreview.SetMode(true, m.IsVideo, m.Movie.Name)
+	u.updateDetailVideoActionsVisibility(m.IsVideo)
 	for i, th := range u.detailThumbs {
 		th.SetActive(i == idx)
+	}
+}
+
+func (u *AppUI) updateDetailVideoActionsVisibility(isVideo bool) {
+	if u.detailVideoActions == nil {
+		return
+	}
+	if isVideo {
+		u.detailVideoActions.Show()
+	} else {
+		u.detailVideoActions.Hide()
 	}
 }
 
@@ -2248,6 +2278,7 @@ func (u *AppUI) setDetailMediaItems(items []detailMediaItem) {
 	if len(items) == 0 {
 		u.detailPreview.SetImage(u.placeholder)
 		u.detailPreview.SetMode(false, false, "")
+		u.updateDetailVideoActionsVisibility(false)
 		u.detailThumbsBox.Objects = nil
 		u.detailThumbsBox.Hide()
 		return
@@ -2255,6 +2286,7 @@ func (u *AppUI) setDetailMediaItems(items []detailMediaItem) {
 
 	u.detailPreview.SetImage(u.getOrLoadImage(items[0].ThumbURL))
 	u.detailPreview.SetMode(true, items[0].IsVideo, items[0].Movie.Name)
+	u.updateDetailVideoActionsVisibility(items[0].IsVideo)
 
 	if len(items) > 1 {
 		objs := make([]fyne.CanvasObject, 0, len(items))
@@ -2306,6 +2338,49 @@ func (u *AppUI) playTrailer(movie steam.MovieItem, gameName, storeURL string) {
 	u.statusLabel.SetText("トレーラーを専用ウィンドウで再生中: " + movie.Name)
 }
 
+func (u *AppUI) saveTrailer(movie steam.MovieItem, gameName string) {
+	if u.savingVideo {
+		u.statusLabel.SetText("別の動画を保存中です。完了までお待ちください。")
+		return
+	}
+	u.savingVideo = true
+	if u.detailSaveVideoBtn != nil {
+		u.detailSaveVideoBtn.SetText("保存中...")
+		u.detailSaveVideoBtn.Disable()
+	}
+	u.statusLabel.SetText("動画の保存先を選択してください...")
+
+	resetState := func() {
+		u.savingVideo = false
+		if u.detailSaveVideoBtn != nil {
+			u.detailSaveVideoBtn.SetText("動画を保存 (.mp4)")
+			u.detailSaveVideoBtn.Enable()
+		}
+	}
+
+	defName := steam.SanitizeTrailerFilename(gameName, movie.Name)
+	showNativeSaveMP4Dialog(u.window, defName, func(destPath string) {
+		u.statusLabel.SetText("動画を保存中: " + filepath.Base(destPath) + " ...")
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			method, err := steam.DownloadTrailer(ctx, movie, destPath)
+			fyne.Do(func() {
+				resetState()
+				if err != nil {
+					u.statusLabel.SetText("動画保存エラー: " + err.Error())
+					dialog.ShowError(err, u.window)
+					return
+				}
+				u.statusLabel.SetText(fmt.Sprintf("動画を保存しました (%s): %s", method, filepath.Base(destPath)))
+			})
+		}()
+	}, func() {
+		resetState()
+		u.statusLabel.SetText("動画の保存をキャンセルしました")
+	})
+}
+
 func (u *AppUI) openMediaLightbox(startIdx int, g steam.GameItem) {
 	if len(u.detailMedia) == 0 {
 		return
@@ -2330,13 +2405,20 @@ func (u *AppUI) openMediaLightbox(startIdx int, g steam.GameItem) {
 	captionLbl.Alignment = fyne.TextAlignCenter
 	captionLbl.TextStyle = fyne.TextStyle{Bold: true}
 
-	playBtn := widget.NewButton("▶ この動画を再生", func() {
+	playBtn := widget.NewButtonWithIcon("この動画を再生", theme.MediaPlayIcon(), func() {
 		if curIdx >= 0 && curIdx < len(u.detailMedia) && u.detailMedia[curIdx].IsVideo {
 			u.playTrailer(u.detailMedia[curIdx].Movie, g.Name, g.StoreURL)
 		}
 	})
 	playBtn.Importance = widget.HighImportance
 	playBtn.Hide()
+
+	saveBtn := widget.NewButtonWithIcon("動画を保存 (.mp4)", theme.DownloadIcon(), func() {
+		if curIdx >= 0 && curIdx < len(u.detailMedia) && u.detailMedia[curIdx].IsVideo {
+			u.saveTrailer(u.detailMedia[curIdx].Movie, g.Name)
+		}
+	})
+	saveBtn.Hide()
 
 	var updateLightbox func()
 	prevBtn := widget.NewButton("‹ 前へ", func() {
@@ -2361,24 +2443,25 @@ func (u *AppUI) openMediaLightbox(startIdx int, g steam.GameItem) {
 		u.lightboxImg = img
 		u.lightboxURL = targetURL
 
-		// Show cached full-res immediately, or show thumbnail while full-res downloads.
-		u.imgMu.RLock()
-		fullIm, hasFull := u.imgCache[targetURL]
-		u.imgMu.RUnlock()
-		if hasFull {
+		// Show cached image immediately, or show thumbnail while full-res loads transiently (without polluting thumbnail cache).
+		if fullIm, hasFull := u.imgCache.Get(targetURL); hasFull {
 			img.Image = fullIm
 		} else {
 			img.Image = u.getOrLoadImage(m.ThumbURL)
-			_ = u.getOrLoadImage(targetURL)
+			if targetURL != m.ThumbURL {
+				go u.loadLightboxImage(targetURL)
+			}
 		}
 		img.Refresh()
 
 		if m.IsVideo {
 			captionLbl.SetText(fmt.Sprintf("動画 (%d / %d): %s", curIdx+1, len(u.detailMedia), m.Movie.Name))
 			playBtn.Show()
+			saveBtn.Show()
 		} else {
 			captionLbl.SetText(fmt.Sprintf("画像 (%d / %d) — %s", curIdx+1, len(u.detailMedia), g.Name))
 			playBtn.Hide()
+			saveBtn.Hide()
 		}
 
 		if curIdx > 0 {
@@ -2398,13 +2481,14 @@ func (u *AppUI) openMediaLightbox(startIdx int, g steam.GameItem) {
 	navBar := container.NewBorder(
 		nil, nil,
 		prevBtn,
-		container.NewHBox(playBtn, nextBtn),
+		container.NewHBox(playBtn, saveBtn, nextBtn),
 		captionLbl,
 	)
 	content := container.NewBorder(nil, navBar, nil, nil, img)
 
 	d := dialog.NewCustom(g.Name, "閉じる", content, u.window)
 	d.SetOnClosed(func() {
+		img.Image = nil
 		u.lightboxImg = nil
 		u.lightboxURL = ""
 	})
@@ -3292,11 +3376,10 @@ func (u *AppUI) getOrLoadImage(rawURL string) image.Image {
 	if rawURL == "" {
 		return u.placeholder
 	}
-	u.imgMu.RLock()
-	if img, ok := u.imgCache[rawURL]; ok {
-		u.imgMu.RUnlock()
+	if img, ok := u.imgCache.Get(rawURL); ok {
 		return img
 	}
+	u.imgMu.RLock()
 	inFlight := u.imgInFlight[rawURL]
 	u.imgMu.RUnlock()
 
@@ -3309,6 +3392,34 @@ func (u *AppUI) getOrLoadImage(rawURL string) image.Image {
 		u.imgMu.Unlock()
 	}
 	return u.placeholder
+}
+
+func (u *AppUI) loadLightboxImage(rawURL string) {
+	if rawURL == "" {
+		return
+	}
+	u.imgSem <- struct{}{}
+	defer func() { <-u.imgSem }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	b, err := u.steamCli.DownloadBytes(ctx, rawURL)
+	if err != nil {
+		return
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return
+	}
+	b = nil // release compressed bytes promptly
+
+	fyne.Do(func() {
+		if u.lightboxImg != nil && u.lightboxURL == rawURL {
+			u.lightboxImg.Image = img
+			u.lightboxImg.Refresh()
+		}
+	})
 }
 
 func (u *AppUI) downloadImage(rawURL string) {
@@ -3326,6 +3437,7 @@ func (u *AppUI) downloadImage(rawURL string) {
 		return
 	}
 	img, _, err := image.Decode(bytes.NewReader(b))
+	b = nil
 	if err != nil {
 		u.imgMu.Lock()
 		delete(u.imgInFlight, rawURL)
@@ -3333,17 +3445,11 @@ func (u *AppUI) downloadImage(rawURL string) {
 		return
 	}
 
+	// Downscale oversized images before storing in the shared thumbnail/preview LRU cache.
+	img = downscaleImageToMaxWidth(img, maxCachedImageWidth)
+	u.imgCache.Put(rawURL, img)
+
 	u.imgMu.Lock()
-	if _, exists := u.imgCache[rawURL]; !exists {
-		u.imgCache[rawURL] = img
-		u.imgOrder = append(u.imgOrder, rawURL)
-		// Keep in-memory image cache bounded while browsing many pages & screenshots.
-		for len(u.imgOrder) > maxCachedImages {
-			evict := u.imgOrder[0]
-			u.imgOrder = u.imgOrder[1:]
-			delete(u.imgCache, evict)
-		}
-	}
 	delete(u.imgInFlight, rawURL)
 	u.imgMu.Unlock()
 

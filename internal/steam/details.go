@@ -55,9 +55,12 @@ type AppDetails struct {
 	Movies           []MovieItem
 }
 
+const maxCachedAppDetails = 80
+
 var (
-	detailsCacheMu sync.RWMutex
-	detailsCache   = make(map[int]*AppDetails)
+	detailsCacheMu    sync.RWMutex
+	detailsCache      = make(map[int]*AppDetails)
+	detailsCacheOrder []int
 )
 
 // CachedAppDetails returns cached AppDetails for appID if previously fetched.
@@ -185,6 +188,19 @@ func (c *Client) FetchAppDetails(ctx context.Context, appID int) (*AppDetails, e
 	}
 
 	detailsCacheMu.Lock()
+	if _, exists := detailsCache[appID]; !exists {
+		detailsCacheOrder = append(detailsCacheOrder, appID)
+		for len(detailsCacheOrder) > maxCachedAppDetails {
+			evict := detailsCacheOrder[0]
+			detailsCacheOrder = detailsCacheOrder[1:]
+			delete(detailsCache, evict)
+		}
+		if cap(detailsCacheOrder) > maxCachedAppDetails*2 {
+			trimmed := make([]int, len(detailsCacheOrder))
+			copy(trimmed, detailsCacheOrder)
+			detailsCacheOrder = trimmed
+		}
+	}
 	detailsCache[appID] = details
 	detailsCacheMu.Unlock()
 

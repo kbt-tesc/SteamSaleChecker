@@ -184,3 +184,39 @@ func TestTrailerWindowSizePersistence(t *testing.T) {
 		t.Fatalf("expected 400 Bad Request for tiny window size, got %d", badRec.Code)
 	}
 }
+
+func TestSanitizeTrailerFilename(t *testing.T) {
+	got := SanitizeTrailerFilename("ELDEN RING: Shadow/of*the?Erdtree", "▶ Official Trailer #1")
+	if strings.ContainsAny(got, `<>:"/\|?*`) {
+		t.Fatalf("filename still contains illegal chars: %q", got)
+	}
+	if !strings.HasSuffix(got, ".mp4") {
+		t.Fatalf("expected .mp4 suffix, got %q", got)
+	}
+	if strings.Contains(got, "▶") {
+		t.Fatalf("expected leading play icon stripped, got %q", got)
+	}
+
+	if empty := SanitizeTrailerFilename("...", ""); empty != "steam_trailer.mp4" {
+		t.Fatalf("expected fallback steam_trailer.mp4, got %q", empty)
+	}
+}
+
+func TestTrailerDownloadEndpointGuards(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/download?mp4=https://evil.example.com/a.mp4", nil)
+	rec := httptest.NewRecorder()
+	defaultTrailerServer.handleDownload(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-steamstatic URL, got %d", rec.Code)
+	}
+
+	pReq := httptest.NewRequest(http.MethodGet, "/player?hls=https://video.akamai.steamstatic.com/store_trailers/1/master.m3u8&title=TestGame", nil)
+	pRec := httptest.NewRecorder()
+	defaultTrailerServer.handlePlayer(pRec, pReq)
+	if pRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for player page, got %d", pRec.Code)
+	}
+	if !strings.Contains(pRec.Body.String(), `id="dlBtn"`) {
+		t.Fatalf("expected download button in trailer player HTML")
+	}
+}

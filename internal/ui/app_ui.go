@@ -33,9 +33,13 @@ import (
 
 const (
 	viewModeSales          = "セール一覧"
-	viewModeWishlistOnSale = "ウィッシュリスト (セール中)"
-	viewModeWishlistAll    = "ウィッシュリスト (全件)"
-	viewModeOwnedOnSale    = "所持ゲーム (セール中)"
+	viewModeWishlistOnSale = "ウィッシュリスト（セール）"
+	viewModeWishlistAll    = "ウィッシュリスト（全件）"
+	viewModeOwnedOnSale    = "所持ゲーム（セール）"
+	viewModeOwnedAll       = "所持ゲーム（全件）"
+	viewModeReleased       = "発売中のゲーム"
+	viewModeComingSoon     = "近日登場（未発売のみ）"
+	viewModeAll            = "すべて（未発売も）"
 )
 
 type classifiedGame struct {
@@ -156,10 +160,10 @@ type AppUI struct {
 	ownedSet          map[int]bool
 	wishlistSet       map[int]bool
 	wishlistEntries   []steam.WishlistEntry
-	ownedEntriesCache []steam.OwnedGameEntry
-	ownedOnSaleCache  []classifiedGame
-	ownedScanCursor   int
-	nsfwSettingsDirty bool
+	ownedEntriesCache     []steam.OwnedGameEntry
+	ownedOnSaleCache      []classifiedGame
+	ownedScanCursor       int
+	searchConditionsDirty bool
 
 	// Catalog state
 	tags          []steam.Tag
@@ -186,32 +190,37 @@ type AppUI struct {
 	// Row references keyed by template root object
 	rowRefs map[fyne.CanvasObject]*listRowRefs
 
-	// Top Controls
+	// Top Controls — Row 1 (Search Conditions: applied on Search / Refresh)
 	viewModeSelect    *widget.Select
-	originSelect      *widget.Select
+	earlyAccessSelect *widget.Select
 	tagSelect         *widget.Select
 	controllerSelect  *widget.Select
 	vrSelect          *widget.Select
 	discountSelect    *widget.Select
-	maxPriceSelect    *widget.Select
-	priceLowSelect    *widget.Select
-	minReviewSelect   *widget.Select
-	sortSelect        *widget.Select
+	steamSortSelect   *widget.Select
 	countSelect       *widget.Select
 	searchEntry       *imeEntry
 	searchBtn         *widget.Button
 	clearSearchBtn    *widget.Button
 	excludeBtn        *widget.Button
-	hideOwnedCheck    *widget.Check
-	wishlistOnlyCheck *widget.Check
 	fetchBtn          *widget.Button
 	wikidataBtn       *widget.Button
 	showcaseBtn       *widget.Button
 	accountBtn        *widget.Button
 	themeToggleBtn    *widget.Button
-	statusLabel       *widget.Label
-	statsLabel        *widget.Label
-	progressBar       *widget.ProgressBarInfinite
+
+	// Top Controls — Row 2 (Instant Local Filters: applied immediately without network)
+	originSelect      *widget.Select
+	maxPriceSelect    *widget.Select
+	priceLowSelect    *widget.Select
+	minReviewSelect   *widget.Select
+	sortSelect        *widget.Select
+	hideOwnedCheck    *widget.Check
+	wishlistOnlyCheck *widget.Check
+
+	statusLabel *widget.Label
+	statsLabel  *widget.Label
+	progressBar *widget.ProgressBarInfinite
 
 	// Left Pane + Pager
 	gameList     *widget.List
@@ -436,7 +445,47 @@ func (u *AppUI) isOwnedMode() bool {
 	if u.viewModeSelect == nil {
 		return false
 	}
-	return u.viewModeSelect.Selected == viewModeOwnedOnSale
+	return u.viewModeSelect.Selected == viewModeOwnedOnSale || u.viewModeSelect.Selected == viewModeOwnedAll
+}
+
+func (u *AppUI) isSaleMode() bool {
+	if u.viewModeSelect == nil {
+		return true
+	}
+	switch u.viewModeSelect.Selected {
+	case viewModeSales, viewModeWishlistOnSale, viewModeOwnedOnSale:
+		return true
+	default:
+		return false
+	}
+}
+
+func (u *AppUI) syncDiscountSelectEnabled() {
+	if u.discountSelect == nil {
+		return
+	}
+	if u.isSaleMode() {
+		u.discountSelect.Enable()
+	} else {
+		u.discountSelect.Disable()
+	}
+}
+
+func (u *AppUI) markSearchConditionsDirty() {
+	u.searchConditionsDirty = true
+	if u.searchBtn != nil {
+		u.searchBtn.SetText("検索 ●")
+	}
+	if u.statusLabel != nil {
+		u.statusLabel.SetText("検索条件を変更しました（「検索」ボタンまたは Enter で反映）")
+	}
+}
+
+func (u *AppUI) clearSearchConditionsDirty() {
+	u.searchConditionsDirty = false
+	if u.searchBtn != nil {
+		u.searchBtn.SetText("検索")
+	}
 }
 
 func (u *AppUI) contentExclusionFromConfig() steam.ContentExclusion {
@@ -498,18 +547,27 @@ func (u *AppUI) registerShortcuts() {
 }
 
 func (u *AppUI) buildLayout() {
-	// Row 1: Primary catalog & filter selects (set initial selections BEFORE attaching OnChanged)
+	// Row 1: Search Conditions (applied in batch when clicking Search / Refresh; changing dropdowns does NOT trigger network)
 	u.viewModeSelect = widget.NewSelect(
-		[]string{viewModeSales, viewModeWishlistOnSale, viewModeWishlistAll, viewModeOwnedOnSale},
+		[]string{
+			viewModeSales,
+			viewModeWishlistOnSale,
+			viewModeWishlistAll,
+			viewModeOwnedOnSale,
+			viewModeOwnedAll,
+			viewModeReleased,
+			viewModeComingSoon,
+			viewModeAll,
+		},
 		nil,
 	)
 	u.viewModeSelect.SetSelected(viewModeSales)
 
-	u.originSelect = widget.NewSelect(
-		[]string{"すべて", "日本開発のみ", "海外開発のみ", "未判定のみ", "日本＋未判定"},
+	u.earlyAccessSelect = widget.NewSelect(
+		[]string{"すべて", "早期アクセスのみ", "早期アクセス除外"},
 		nil,
 	)
-	u.originSelect.SetSelected("すべて")
+	u.earlyAccessSelect.SetSelected("すべて")
 
 	u.tagSelect = widget.NewSelect([]string{"(すべてのタグ)"}, nil)
 	u.tagSelect.SetSelected("(すべてのタグ)")
@@ -532,6 +590,28 @@ func (u *AppUI) buildLayout() {
 	)
 	u.discountSelect.SetSelected("1%以上")
 
+	u.steamSortSelect = widget.NewSelect(
+		[]string{
+			"人気順",
+			"トップセラー",
+			"新着トレンド",
+			"発売日(新着順)",
+			"名前順",
+		},
+		nil,
+	)
+	u.steamSortSelect.SetSelected("人気順")
+
+	u.countSelect = widget.NewSelect([]string{"50件", "100件", "200件", "500件"}, nil)
+	u.countSelect.SetSelected("100件")
+
+	// Row 2: Instant Local Filters (applied immediately to fetched results without network calls)
+	u.originSelect = widget.NewSelect(
+		[]string{"すべて", "日本開発のみ", "海外開発のみ", "未判定のみ", "日本＋未判定"},
+		nil,
+	)
+	u.originSelect.SetSelected("すべて")
+
 	u.maxPriceSelect = widget.NewSelect(
 		[]string{"価格すべて", "¥500以下", "¥1,000以下", "¥2,000以下", "¥3,000以下", "¥5,000以下"},
 		nil,
@@ -552,23 +632,18 @@ func (u *AppUI) buildLayout() {
 
 	u.sortSelect = widget.NewSelect(
 		[]string{
-			"人気順 (Steam)",
-			"トップセラー (Steam)",
-			"新着トレンド (Steam)",
-			"名前順 (Steam)",
+			"取得順のまま",
 			"ウィッシュリスト優先",
 			"値引き率が高い順",
 			"価格が安い順",
 			"レビュー評価順",
+			"名前順 (A→Z)",
 		},
 		nil,
 	)
-	u.sortSelect.SetSelected("人気順 (Steam)")
+	u.sortSelect.SetSelected("取得順のまま")
 
-	u.countSelect = widget.NewSelect([]string{"50件", "100件", "200件", "500件"}, nil)
-	u.countSelect.SetSelected("100件")
-
-	// Row 2: Search + toggles + action buttons
+	// Search input + action buttons
 	u.searchEntry = newIMEEntry(u.window)
 	u.searchEntry.SetPlaceHolder("タイトル / 開発元 / タグ名 (例: ローグライク, ドット絵 ホラー) → 検索 or Enter (Ctrl+F)")
 	u.searchEntry.OnSubmitted = func(_ string) {
@@ -595,6 +670,7 @@ func (u *AppUI) buildLayout() {
 	u.wishlistOnlyCheck = widget.NewCheck("★WLのみ", nil)
 
 	u.fetchBtn = widget.NewButtonWithIcon("更新", theme.ViewRefreshIcon(), func() {
+		u.clearSearchConditionsDirty()
 		go u.fetchCurrentView(0, false)
 	})
 
@@ -617,40 +693,51 @@ func (u *AppUI) buildLayout() {
 	u.progressBar = widget.NewProgressBarInfinite()
 	u.progressBar.Hide()
 
-	filterFlow := container.New(newFlowWrapLayout(10, 6, 1360),
+	searchCondLbl := widget.NewLabelWithStyle("検索条件:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	searchConditionFlow := container.New(newFlowWrapLayout(10, 4, 1360),
+		searchCondLbl,
 		container.NewHBox(widget.NewLabel("表示:"), u.viewModeSelect),
-		container.NewHBox(widget.NewLabel("開発元:"), u.originSelect),
+		container.NewHBox(widget.NewLabel("早期アクセス:"), u.earlyAccessSelect),
 		container.NewHBox(widget.NewLabel("タグ:"), u.tagSelect),
 		container.NewHBox(widget.NewLabel("コントローラー:"), u.controllerSelect),
-		container.NewHBox(widget.NewLabel("VR:"), u.vrSelect),
-		container.NewHBox(widget.NewLabel("割引:"), u.discountSelect),
-		container.NewHBox(widget.NewLabel("上限:"), u.maxPriceSelect),
-		container.NewHBox(widget.NewLabel("価格:"), u.priceLowSelect),
-		container.NewHBox(widget.NewLabel("評価:"), u.minReviewSelect),
-		container.NewHBox(widget.NewLabel("並び:"), u.sortSelect),
-		container.NewHBox(widget.NewLabel("件数:"), u.countSelect),
+		container.NewHBox(widget.NewLabel("VR:"), wrapCompactSelect(u.vrSelect, 92)),
+		container.NewHBox(widget.NewLabel("割引:"), wrapCompactSelect(u.discountSelect, 98)),
+		container.NewHBox(widget.NewLabel("取得順:"), u.steamSortSelect),
+		container.NewHBox(widget.NewLabel("件数:"), wrapCompactSelect(u.countSelect, 88)),
 	)
 
-	row2Right := container.NewHBox(
+	searchBarRight := container.NewHBox(
 		u.searchBtn,
 		u.clearSearchBtn,
 		u.excludeBtn,
-		u.hideOwnedCheck,
-		u.wishlistOnlyCheck,
 		u.fetchBtn,
 		u.wikidataBtn,
 		u.showcaseBtn,
 		u.accountBtn,
 		u.themeToggleBtn,
 	)
-	row2 := container.NewBorder(nil, nil, nil, row2Right, u.searchEntry)
+	searchBarRow := container.NewBorder(nil, nil, nil, searchBarRight, u.searchEntry)
+
+	localFilterLbl := widget.NewLabelWithStyle("即時絞込:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	instantFilterFlow := container.New(newFlowWrapLayout(10, 4, 1360),
+		localFilterLbl,
+		container.NewHBox(widget.NewLabel("開発元:"), u.originSelect),
+		container.NewHBox(widget.NewLabel("上限:"), u.maxPriceSelect),
+		container.NewHBox(widget.NewLabel("価格:"), u.priceLowSelect),
+		container.NewHBox(widget.NewLabel("評価:"), u.minReviewSelect),
+		container.NewHBox(widget.NewLabel("並び替え:"), u.sortSelect),
+		u.hideOwnedCheck,
+		u.wishlistOnlyCheck,
+	)
 
 	u.statsLabel = widget.NewLabel("読み込み待機中...")
 	u.statusLabel = widget.NewLabel("準備中...")
 
 	topBox := container.NewVBox(
-		filterFlow,
-		row2,
+		searchConditionFlow,
+		searchBarRow,
+		widget.NewSeparator(),
+		instantFilterFlow,
 		widget.NewSeparator(),
 		container.NewBorder(nil, nil, u.statsLabel, u.statusLabel, u.progressBar),
 		widget.NewSeparator(),
@@ -797,10 +884,21 @@ func (u *AppUI) buildLayout() {
 				refs.finalPrice.Color = u.salePriceColor()
 				refs.finalPrice.Refresh()
 			} else {
-				if g.FormattedFinal != "" {
+				switch {
+				case g.IsComingSoon:
+					refs.discountBox.Set("近日登場", normalPriceBg, badgeWhiteFg)
+					if g.ReleaseDateText != "" {
+						refs.finalPrice.Text = g.ReleaseDateText
+					} else {
+						refs.finalPrice.Text = "未発売"
+					}
+				case g.IsFree:
+					refs.discountBox.Set("無料", normalPriceBg, badgeWhiteFg)
+					refs.finalPrice.Text = "無料プレイ"
+				case g.FormattedFinal != "":
 					refs.discountBox.Set("定価", normalPriceBg, badgeWhiteFg)
 					refs.finalPrice.Text = g.FormattedFinal
-				} else {
+				default:
 					refs.discountBox.Set("未発売/無料", normalPriceBg, badgeWhiteFg)
 					refs.finalPrice.Text = "-"
 				}
@@ -1139,6 +1237,7 @@ func (u *AppUI) buildLayout() {
 	u.window.SetContent(root)
 
 	// Attach change callbacks only after all widgets are fully constructed.
+	// Row 1 (Search Conditions): changing dropdowns never fires a network call; user clicks Search / Refresh.
 	u.viewModeSelect.OnChanged = func(mode string) {
 		if (mode == viewModeWishlistOnSale || mode == viewModeWishlistAll) && strings.TrimSpace(u.cfg.SteamID) == "" {
 			dialog.ShowInformation("Steam連携が必要です", "ウィッシュリストを表示するには、まず「Steam連携」で SteamID またはプロフィールURL を設定してください。", u.window)
@@ -1146,61 +1245,29 @@ func (u *AppUI) buildLayout() {
 			u.showAccountSettingsDialog()
 			return
 		}
-		if mode == viewModeOwnedOnSale && (strings.TrimSpace(u.cfg.SteamID) == "" || strings.TrimSpace(u.cfg.APIKey) == "") {
-			dialog.ShowInformation("Steam連携が必要です", "所持ゲームのセール一覧を表示するには、「Steam連携」で Steam Web API キーと SteamID（またはプロフィールURL）の両方を設定してください。", u.window)
+		if (mode == viewModeOwnedOnSale || mode == viewModeOwnedAll) && (strings.TrimSpace(u.cfg.SteamID) == "" || strings.TrimSpace(u.cfg.APIKey) == "") {
+			dialog.ShowInformation("Steam連携が必要です", "所持ゲーム一覧を表示するには、「Steam連携」で Steam Web API キーと SteamID（またはプロフィールURL）の両方を設定してください。", u.window)
 			u.viewModeSelect.SetSelected(viewModeSales)
 			u.showAccountSettingsDialog()
 			return
 		}
-		go u.fetchCurrentView(0, false)
+		u.syncDiscountSelectEnabled()
+		u.markSearchConditionsDirty()
 	}
+	u.earlyAccessSelect.OnChanged = func(_ string) { u.markSearchConditionsDirty() }
+	u.tagSelect.OnChanged = func(_ string) { u.markSearchConditionsDirty() }
+	u.controllerSelect.OnChanged = func(_ string) { u.markSearchConditionsDirty() }
+	u.vrSelect.OnChanged = func(_ string) { u.markSearchConditionsDirty() }
+	u.discountSelect.OnChanged = func(_ string) { u.markSearchConditionsDirty() }
+	u.steamSortSelect.OnChanged = func(_ string) { u.markSearchConditionsDirty() }
+	u.countSelect.OnChanged = func(_ string) { u.markSearchConditionsDirty() }
+
+	// Row 2 (Instant Local Filters): apply immediately to already-fetched results with zero network calls.
 	u.originSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
 	u.maxPriceSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
 	u.priceLowSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
 	u.minReviewSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
-	u.tagSelect.OnChanged = func(_ string) {
-		if u.isWishlistMode() {
-			u.applyFiltersAndSort()
-		} else if u.initialLoaded {
-			go u.fetchCurrentView(0, false)
-		}
-	}
-	u.controllerSelect.OnChanged = func(_ string) {
-		if u.isWishlistMode() {
-			u.applyFiltersAndSort()
-		} else if u.initialLoaded {
-			go u.fetchCurrentView(0, false)
-		}
-	}
-	u.vrSelect.OnChanged = func(_ string) {
-		if u.isWishlistMode() {
-			u.applyFiltersAndSort()
-		} else if u.initialLoaded {
-			go u.fetchCurrentView(0, false)
-		}
-	}
-	u.discountSelect.OnChanged = func(_ string) {
-		if u.isWishlistMode() {
-			u.applyFiltersAndSort()
-		} else if u.initialLoaded {
-			go u.fetchCurrentView(0, false)
-		}
-	}
-	u.sortSelect.OnChanged = func(sel string) {
-		if len(u.allGames) == 0 {
-			return
-		}
-		if !u.isWishlistMode() && strings.Contains(sel, "(Steam)") {
-			go u.fetchCurrentView(0, false)
-		} else {
-			u.applyFiltersAndSort()
-		}
-	}
-	u.countSelect.OnChanged = func(_ string) {
-		if !u.isWishlistMode() && len(u.allGames) > 0 {
-			go u.fetchCurrentView(0, false)
-		}
-	}
+	u.sortSelect.OnChanged = func(_ string) { u.applyFiltersAndSort() }
 	u.hideOwnedCheck.OnChanged = func(checked bool) {
 		u.cfg.HideOwned = checked
 		_ = config.Save(u.configPath, u.cfg)
@@ -1209,6 +1276,7 @@ func (u *AppUI) buildLayout() {
 	u.wishlistOnlyCheck.OnChanged = func(_ bool) {
 		u.applyFiltersAndSort()
 	}
+	u.syncDiscountSelectEnabled()
 	u.updatePagerControls(false)
 }
 
@@ -1400,7 +1468,7 @@ func splitSearchTokens(raw string) []string {
 
 func (u *AppUI) triggerSearch() {
 	u.activeSearch = strings.TrimSpace(u.searchEntry.Text)
-	if u.isWishlistMode() && !u.nsfwSettingsDirty {
+	if u.isWishlistMode() && !u.searchConditionsDirty && len(u.allGames) > 0 {
 		u.applyFiltersAndSort()
 		if u.activeSearch != "" {
 			u.statusLabel.SetText(fmt.Sprintf("ウィッシュリスト内を検索: 「%s」", u.activeSearch))
@@ -1409,20 +1477,22 @@ func (u *AppUI) triggerSearch() {
 		}
 		return
 	}
+	u.clearSearchConditionsDirty()
 	go u.fetchCurrentView(0, false)
 }
 
 func (u *AppUI) clearSearch() {
 	u.searchEntry.SetText("")
-	if u.activeSearch == "" && !u.nsfwSettingsDirty {
+	if u.activeSearch == "" && !u.searchConditionsDirty {
 		return
 	}
 	u.activeSearch = ""
-	if u.isWishlistMode() && !u.nsfwSettingsDirty {
+	if u.isWishlistMode() && !u.searchConditionsDirty && len(u.allGames) > 0 {
 		u.applyFiltersAndSort()
 		u.statusLabel.SetText("検索条件をクリアしました")
 		return
 	}
+	u.clearSearchConditionsDirty()
 	go u.fetchCurrentView(0, false)
 }
 
@@ -1431,6 +1501,7 @@ func (u *AppUI) fetchCurrentView(startOffset int, appendMode bool) {
 	done := make(chan struct{})
 	fyne.Do(func() {
 		mode = u.viewModeSelect.Selected
+		u.clearSearchConditionsDirty()
 		close(done)
 	})
 	<-done
@@ -1441,7 +1512,9 @@ func (u *AppUI) fetchCurrentView(startOffset int, appendMode bool) {
 	case viewModeWishlistAll:
 		u.fetchWishlistView(true)
 	case viewModeOwnedOnSale:
-		u.fetchOwnedOnSaleView(startOffset, appendMode)
+		u.fetchOwnedView(startOffset, appendMode, false)
+	case viewModeOwnedAll:
+		u.fetchOwnedView(startOffset, appendMode, true)
 	default:
 		u.fetchSales(startOffset, appendMode)
 	}
@@ -1507,7 +1580,6 @@ func (u *AppUI) fetchWishlistView(includeNonDiscounted bool) {
 	}
 
 	exclusion := u.contentExclusionFromConfig()
-	u.nsfwSettingsDirty = false
 	u.setBusy(true, fmt.Sprintf("ウィッシュリスト %d件の詳細・価格を一括取得中...", len(appIDs)))
 	items, err := u.steamCli.FetchStoreItemsWithExclusion(ctx, appIDs, apiKey, includeNonDiscounted, exclusion)
 	if err != nil {
@@ -1541,11 +1613,15 @@ func (u *AppUI) fetchWishlistView(includeNonDiscounted bool) {
 	go u.fetchPriceHistoryAsync(extractAppIDs(classified))
 }
 
-func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
+func (u *AppUI) fetchOwnedView(startOffset int, appendMode bool, includeNonDiscounted bool) {
 	if startOffset < 0 {
 		startOffset = 0
 	}
-	u.setBusy(true, "所持ゲームのセール情報を取得中...")
+	modeLabel := "所持ゲーム（セール）"
+	if includeNonDiscounted {
+		modeLabel = "所持ゲーム（全件）"
+	}
+	u.setBusy(true, modeLabel+"を取得中...")
 	defer u.setBusy(false, "")
 
 	var (
@@ -1553,8 +1629,9 @@ func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
 		apiKey        string
 		fetchCount    int
 		minDisc       int
-		sortSel       string
+		steamSort     int
 		selectedTagID int
+		eaFilter      steam.EarlyAccessFilter
 		ctrlFilter    steam.ControllerFilter
 		vrFilter      steam.VRFilter
 		searchTokens  []string
@@ -1567,15 +1644,15 @@ func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
 		apiKey = strings.TrimSpace(u.cfg.APIKey)
 		fetchCount = u.selectedFetchCount()
 		minDisc = u.selectedMinDiscount()
-		sortSel = u.sortSelect.Selected
+		steamSort = u.selectedSteamSort()
 		if u.tagSelect != nil {
 			selectedTagID = u.tagIDByOption[u.tagSelect.Selected]
 		}
+		eaFilter = u.selectedEarlyAccessFilter()
 		ctrlFilter = u.selectedControllerFilter()
 		vrFilter = u.selectedVRFilter()
 		searchTokens = splitSearchTokens(strings.ToLower(strings.TrimSpace(u.activeSearch)))
 		exclusion = u.contentExclusionFromConfig()
-		u.nsfwSettingsDirty = false
 		close(done)
 	})
 	<-done
@@ -1608,7 +1685,7 @@ func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
 			}
 		}
 
-		if sortSel == "名前順 (Steam)" {
+		if steamSort == steam.SortAlphabetical {
 			sort.SliceStable(entries, func(i, j int) bool {
 				ni := strings.ToLower(entries[i].Name)
 				nj := strings.ToLower(entries[j].Name)
@@ -1635,7 +1712,7 @@ func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
 				u.selectedIdx = -1
 				u.applyFiltersAndSort()
 				u.updatePagerControls(false)
-				u.statusLabel.SetText("所持ゲームが0件、またはプライバシー設定で「ゲームの詳細」が非公開です")
+				u.statusLabel.SetText("所持ゲームが0件、または取得できませんでした")
 			})
 			return
 		}
@@ -1668,9 +1745,9 @@ func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
 			break
 		}
 
-		u.setBusy(true, fmt.Sprintf("所持ゲームのセール情報を確認中... (%d/%d本確認 / セール%d件)", curCursor+len(chunkIDs), totalOwned, curFound))
+		u.setBusy(true, fmt.Sprintf("%sを確認中... (%d/%d本確認 / %d件ヒット)", modeLabel, curCursor+len(chunkIDs), totalOwned, curFound))
 
-		items, err := u.steamCli.FetchStoreItemsWithExclusion(ctx, chunkIDs, apiKey, false, exclusion)
+		items, err := u.steamCli.FetchStoreItemsWithExclusion(ctx, chunkIDs, apiKey, includeNonDiscounted, exclusion)
 		if err != nil {
 			fyne.Do(func() {
 				u.statusLabel.SetText("所持ゲーム詳細取得エラー: " + err.Error())
@@ -1690,7 +1767,10 @@ func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
 			if !ok {
 				continue
 			}
-			if it.DiscountPercent < minDisc {
+			if !includeNonDiscounted && it.DiscountPercent < minDisc {
+				continue
+			}
+			if !it.MatchesEarlyAccess(eaFilter) {
 				continue
 			}
 			if selectedTagID > 0 && !containsInt(it.TagIDs, selectedTagID) {
@@ -1757,9 +1837,9 @@ func (u *AppUI) fetchOwnedOnSaleView(startOffset int, appendMode bool) {
 		}
 		u.updatePagerControls(false)
 		if scanned < totalOwned {
-			u.statusLabel.SetText(fmt.Sprintf("所持セール更新完了 (%d/%d本確認 / %s)", scanned, totalOwned, time.Now().Format("15:04:05")))
+			u.statusLabel.SetText(fmt.Sprintf("%s更新完了 (%d/%d本確認 / %s)", modeLabel, scanned, totalOwned, time.Now().Format("15:04:05")))
 		} else {
-			u.statusLabel.SetText(fmt.Sprintf("所持セール更新完了 (全%d本中 %d件セール中 / %s)", totalOwned, totalFound, time.Now().Format("15:04:05")))
+			u.statusLabel.SetText(fmt.Sprintf("%s更新完了 (全%d本中 %d件該当 / %s)", modeLabel, totalOwned, totalFound, time.Now().Format("15:04:05")))
 		}
 	})
 	go u.fetchPriceHistoryAsync(extractAppIDs(pageItems))
@@ -1793,25 +1873,26 @@ func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
 	if startOffset < 0 {
 		startOffset = 0
 	}
-	u.setBusy(true, fmt.Sprintf("Steamセール一覧を取得中 (開始位置: %d)...", startOffset+1))
-	defer u.setBusy(false, "")
 
 	var opts steam.QueryOptions
 	var fetchCount int
 	var matchedTagNames []string
+	var modeName string
 
 	done := make(chan struct{})
 	fyne.Do(func() {
+		modeName = u.viewModeSelect.Selected
 		opts = steam.QueryOptions{
 			Start:              startOffset,
 			Sort:               u.selectedSteamSort(),
+			Scope:              u.selectedCatalogScope(),
 			MinDiscountPercent: u.selectedMinDiscount(),
+			EarlyAccess:        u.selectedEarlyAccessFilter(),
 			Controller:         u.selectedControllerFilter(),
 			VR:                 u.selectedVRFilter(),
 			Exclusion:          u.contentExclusionFromConfig(),
 			APIKey:             u.cfg.APIKey,
 		}
-		u.nsfwSettingsDirty = false
 		tagSet := make(map[int]bool)
 		if tid, ok := u.tagIDByOption[u.tagSelect.Selected]; ok && tid > 0 {
 			opts.TagIDs = append(opts.TagIDs, tid)
@@ -1834,6 +1915,9 @@ func (u *AppUI) fetchSales(startOffset int, appendMode bool) {
 		close(done)
 	})
 	<-done
+
+	u.setBusy(true, fmt.Sprintf("%sを取得中 (開始位置: %d)...", modeName, startOffset+1))
+	defer u.setBusy(false, "")
 
 	if len(matchedTagNames) > 0 {
 		u.setBusy(true, fmt.Sprintf("タグ検索中: 「%s」 (開始位置: %d)...", strings.Join(matchedTagNames, " + "), startOffset+1))
@@ -2024,6 +2108,7 @@ func (u *AppUI) applyFiltersAndSort() {
 		priceLowFilter = u.priceLowSelect.Selected
 	}
 	minReviewPct := u.selectedMinReviewPct()
+	eaFilter := u.selectedEarlyAccessFilter()
 	ctrlFilter := u.selectedControllerFilter()
 	vrFilter := u.selectedVRFilter()
 
@@ -2099,6 +2184,9 @@ func (u *AppUI) applyFiltersAndSort() {
 			if u.viewModeSelect.Selected == viewModeWishlistOnSale && cg.Game.DiscountPercent < minDisc {
 				continue
 			}
+			if !cg.Game.MatchesEarlyAccess(eaFilter) {
+				continue
+			}
 			if selectedTagID > 0 && !containsInt(cg.Game.TagIDs, selectedTagID) {
 				continue
 			}
@@ -2135,17 +2223,15 @@ func (u *AppUI) applyFiltersAndSort() {
 	}
 
 	switch sortMode {
-	case "名前順 (Steam)":
-		if wlMode || ownedMode {
-			sort.SliceStable(out, func(i, j int) bool {
-				ni := strings.ToLower(out[i].Game.Name)
-				nj := strings.ToLower(out[j].Game.Name)
-				if ni != nj {
-					return ni < nj
-				}
-				return out[i].Game.AppID < out[j].Game.AppID
-			})
-		}
+	case "名前順 (A→Z)":
+		sort.SliceStable(out, func(i, j int) bool {
+			ni := strings.ToLower(out[i].Game.Name)
+			nj := strings.ToLower(out[j].Game.Name)
+			if ni != nj {
+				return ni < nj
+			}
+			return out[i].Game.AppID < out[j].Game.AppID
+		})
 	case "ウィッシュリスト優先":
 		sort.SliceStable(out, func(i, j int) bool {
 			wi := u.isWishlisted(out[i].Game.AppID)
@@ -2624,6 +2710,15 @@ func (u *AppUI) updateDetailPanel() {
 	metaParts = append(metaParts, fmt.Sprintf("AppID: %d", g.AppID))
 	if g.ReleaseDateUnix > 0 {
 		metaParts = append(metaParts, "発売: "+time.Unix(g.ReleaseDateUnix, 0).Local().Format("2006-01-02"))
+	} else if g.IsComingSoon {
+		if g.ReleaseDateText != "" {
+			metaParts = append(metaParts, "近日登場: "+g.ReleaseDateText)
+		} else {
+			metaParts = append(metaParts, "近日登場 (未発売)")
+		}
+	}
+	if g.IsEarlyAccessGame() {
+		metaParts = append(metaParts, "早期アクセス")
 	}
 	var osList []string
 	if g.WinSupport {
@@ -2693,10 +2788,21 @@ func (u *AppUI) updateDetailPanel() {
 		u.detailFinalPrice.Color = u.salePriceColor()
 		u.detailFinalPrice.Refresh()
 	} else {
-		if g.FormattedFinal != "" {
+		switch {
+		case g.IsComingSoon:
+			u.detailDiscount.Set("近日登場", normalPriceBg, badgeWhiteFg)
+			if g.ReleaseDateText != "" {
+				u.detailFinalPrice.Text = g.ReleaseDateText
+			} else {
+				u.detailFinalPrice.Text = "未発売"
+			}
+		case g.IsFree:
+			u.detailDiscount.Set("無料", normalPriceBg, badgeWhiteFg)
+			u.detailFinalPrice.Text = "無料プレイ"
+		case g.FormattedFinal != "":
 			u.detailDiscount.Set("定価", normalPriceBg, badgeWhiteFg)
 			u.detailFinalPrice.Text = g.FormattedFinal
-		} else {
+		default:
 			u.detailDiscount.Set("未発売/無料", normalPriceBg, badgeWhiteFg)
 			u.detailFinalPrice.Text = "-"
 		}
@@ -2831,7 +2937,7 @@ func (u *AppUI) applyExclusionConfig(next config.NSFWExclusionConfig) {
 	u.cfgMu.Unlock()
 
 	_ = config.Save(u.configPath, &cfgCopy)
-	u.nsfwSettingsDirty = true
+	u.markSearchConditionsDirty()
 	u.updateExcludeButtonLabel()
 	if u.statusLabel != nil {
 		ex := u.contentExclusionFromConfig()
@@ -3158,7 +3264,7 @@ func (u *AppUI) updatePagerControls(busy bool) {
 
 		if rangeEnd == 0 {
 			if totalOwned > 0 {
-				u.pageLabel.SetText(fmt.Sprintf("ページ 1 (セール該当なし / 所持%d本確認済)", scanned))
+				u.pageLabel.SetText(fmt.Sprintf("ページ 1 (該当なし / 所持%d本確認済)", scanned))
 			} else {
 				u.pageLabel.SetText("ページ 1 / 1")
 			}
@@ -3169,7 +3275,7 @@ func (u *AppUI) updatePagerControls(busy bool) {
 			if totalPages < 1 {
 				totalPages = 1
 			}
-			u.pageLabel.SetText(fmt.Sprintf("ページ %d / %d (%d〜%d件 / セール全%s件)", curPage, totalPages, rangeStart, rangeEnd, formatCommaInt(totalFound)))
+			u.pageLabel.SetText(fmt.Sprintf("ページ %d / %d (%d〜%d件 / 全%s件)", curPage, totalPages, rangeStart, rangeEnd, formatCommaInt(totalFound)))
 		}
 
 		if busy {
@@ -3239,15 +3345,50 @@ func (u *AppUI) updatePagerControls(busy bool) {
 }
 
 func (u *AppUI) selectedSteamSort() int {
-	switch u.sortSelect.Selected {
-	case "トップセラー (Steam)":
+	if u.steamSortSelect == nil {
+		return steam.SortRelevance
+	}
+	switch u.steamSortSelect.Selected {
+	case "トップセラー":
 		return steam.SortTopSellers
-	case "新着トレンド (Steam)":
+	case "新着トレンド":
 		return steam.SortNewAndTrending
-	case "名前順 (Steam)":
+	case "発売日(新着順)":
+		return steam.SortReleaseDate
+	case "名前順":
 		return steam.SortAlphabetical
 	default:
 		return steam.SortRelevance
+	}
+}
+
+func (u *AppUI) selectedCatalogScope() steam.CatalogScope {
+	if u.viewModeSelect == nil {
+		return steam.CatalogScopeSales
+	}
+	switch u.viewModeSelect.Selected {
+	case viewModeReleased:
+		return steam.CatalogScopeReleased
+	case viewModeComingSoon:
+		return steam.CatalogScopeComingSoon
+	case viewModeAll:
+		return steam.CatalogScopeAll
+	default:
+		return steam.CatalogScopeSales
+	}
+}
+
+func (u *AppUI) selectedEarlyAccessFilter() steam.EarlyAccessFilter {
+	if u.earlyAccessSelect == nil {
+		return steam.EarlyAccessFilterAll
+	}
+	switch u.earlyAccessSelect.Selected {
+	case "早期アクセスのみ":
+		return steam.EarlyAccessFilterOnly
+	case "早期アクセス除外":
+		return steam.EarlyAccessFilterExclude
+	default:
+		return steam.EarlyAccessFilterAll
 	}
 }
 

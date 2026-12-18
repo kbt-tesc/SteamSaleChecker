@@ -330,6 +330,38 @@ func (f *flowWrapLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	return fyne.NewSize(usedW, totalH)
 }
 
+// fixedWidthLayout constrains a single child (e.g. a compact widget.Select) to a specific width
+// while keeping its natural height, avoiding Fyne's oversized default Select placeholder width.
+type fixedWidthLayout struct {
+	width float32
+}
+
+func (l *fixedWidthLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	w := l.width
+	if size.Width > 0 && size.Width < w {
+		w = size.Width
+	}
+	for _, o := range objects {
+		o.Move(fyne.NewPos(0, 0))
+		o.Resize(fyne.NewSize(w, size.Height))
+	}
+}
+
+func (l *fixedWidthLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	var h float32
+	for _, o := range objects {
+		if ms := o.MinSize(); ms.Height > h {
+			h = ms.Height
+		}
+	}
+	return fyne.NewSize(l.width, h)
+}
+
+func wrapCompactSelect(sel *widget.Select, width float32) fyne.CanvasObject {
+	sel.PlaceHolder = ""
+	return container.New(&fixedWidthLayout{width: width}, sel)
+}
+
 const wheelScrollMultiplier float32 = 3.0
 
 // fastVScroll is a vertical scroll container that multiplies mouse wheel scroll speed.

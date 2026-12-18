@@ -30,6 +30,26 @@ const (
 	SortRelevance      = 10 // Relevance / Popular
 	SortTopSellers     = 11 // Top Sellers
 	SortNewAndTrending = 20 // New and Trending
+	SortReleaseDate    = 40 // Release Date (newest first)
+)
+
+// CatalogScope selects which slice of the Steam store catalog to query.
+type CatalogScope string
+
+const (
+	CatalogScopeSales      CatalogScope = ""            // Discounted games only (default)
+	CatalogScopeReleased   CatalogScope = "released"    // Released games (including regular price)
+	CatalogScopeComingSoon CatalogScope = "coming_soon" // Unreleased / Coming Soon games only
+	CatalogScopeAll        CatalogScope = "all"         // All games (released + coming soon)
+)
+
+// EarlyAccessFilter specifies server-side / client-side Early Access criteria.
+type EarlyAccessFilter string
+
+const (
+	EarlyAccessFilterAll     EarlyAccessFilter = ""
+	EarlyAccessFilterOnly    EarlyAccessFilter = "only"    // Early Access only (tag 493 / is_early_access)
+	EarlyAccessFilterExclude EarlyAccessFilter = "exclude" // Exclude Early Access (full releases only)
 )
 
 // Steam EContentDescriptorID values used for mature / NSFW content filtering.
@@ -41,8 +61,9 @@ const (
 	ContentDescriptorAnyMature        = 5 // General Mature Content
 )
 
-// NSFW-related Steam user tag IDs.
+// Notable Steam user/system tag IDs.
 const (
+	TagIDEarlyAccess   = 493
 	TagIDHentai        = 9130
 	TagIDNSFW          = 24904
 	TagIDSexualContent = 12095
@@ -153,18 +174,20 @@ func (e ContentExclusion) MatchesExcluded(descriptorIDs, tagIDs []int) bool {
 	return false
 }
 
-// QueryOptions configures a discounted games query against Steam.
+// QueryOptions configures a catalog query against Steam.
 type QueryOptions struct {
 	Start              int
 	Count              int
-	Sort               int              // 1=Alphabetical, 10=Relevance/Popular, 11=TopSellers, 20=NewAndTrending
-	MinDiscountPercent int              // >= 1 for discounted games only
-	TagIDs             []int            // Must match all specified tags
-	Controller         ControllerFilter // Optional server-side controller support criteria
-	VR                 VRFilter         // Optional server-side VR support criteria
-	SearchTerm         string           // Optional server-side keyword search across all Steam specials
-	Exclusion          ContentExclusion // Optional server-side / fetch-time NSFW exclusion rules
-	APIKey             string           // Optional Steam Web API key
+	Sort               int               // 1=Alphabetical, 10=Relevance/Popular, 11=TopSellers, 20=NewAndTrending, 40=ReleaseDate
+	Scope              CatalogScope      // ""=Sales, "released", "coming_soon", "all"
+	MinDiscountPercent int               // >= 1 for discounted games only (used when Scope == CatalogScopeSales)
+	TagIDs             []int             // Must match all specified tags
+	EarlyAccess        EarlyAccessFilter // Optional Early Access inclusion/exclusion criteria
+	Controller         ControllerFilter  // Optional server-side controller support criteria
+	VR                 VRFilter          // Optional server-side VR support criteria
+	SearchTerm         string            // Optional server-side keyword search
+	Exclusion          ContentExclusion  // Optional server-side / fetch-time NSFW exclusion rules
+	APIKey             string            // Optional Steam Web API key
 }
 
 // GameItem represents a normalized Steam game in Japan (JPY, Japanese title when available).
@@ -182,6 +205,10 @@ type GameItem struct {
 	FormattedFinal       string
 	DiscountPercent      int
 	DiscountEndUnix      int64
+	IsFree               bool
+	IsEarlyAccess        bool
+	IsComingSoon         bool
+	ReleaseDateText      string
 	ThumbnailURL         string
 	HeaderURL            string
 	Screenshots          []string
@@ -198,6 +225,23 @@ type GameItem struct {
 	ReviewPercent        int
 	ReviewScoreLabel     string
 	ReleaseDateUnix      int64
+}
+
+// IsEarlyAccessGame returns true if Steam flags the game as Early Access or tags it with Early Access (493).
+func (g GameItem) IsEarlyAccessGame() bool {
+	return g.IsEarlyAccess || containsInt(g.TagIDs, TagIDEarlyAccess)
+}
+
+// MatchesEarlyAccess returns true if the game satisfies the requested Early Access criteria.
+func (g GameItem) MatchesEarlyAccess(ea EarlyAccessFilter) bool {
+	switch ea {
+	case EarlyAccessFilterOnly:
+		return g.IsEarlyAccessGame()
+	case EarlyAccessFilterExclude:
+		return !g.IsEarlyAccessGame()
+	default:
+		return true
+	}
 }
 
 // MatchesHardware returns true if the game satisfies the requested controller & VR criteria.

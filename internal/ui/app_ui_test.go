@@ -276,26 +276,39 @@ func TestNewAppUIInitializesAndRendersOwnedWishlistFeatures(t *testing.T) {
 	appUI.allGames[2].Game.VRSupported = true
 	appUI.allGames[2].Game.VROnly = true
 
+	// Row 1 search conditions must NOT immediately mutate filteredGames; they mark searchConditionsDirty until Search/Apply.
 	appUI.viewModeSelect.Selected = viewModeWishlistAll
+	appUI.clearSearchConditionsDirty()
 	appUI.controllerSelect.SetSelected("フルコントローラー")
-	if appUI.selectedControllerFilter() != steam.ControllerFilterFull || len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 100 {
-		t.Fatalf("expected 1 full-controller game, got %d", len(appUI.filteredGames))
+	if !appUI.searchConditionsDirty || appUI.searchBtn.Text != "検索 ●" {
+		t.Fatalf("expected Row 1 controller change to mark searchConditionsDirty without immediate fetch")
+	}
+	if appUI.selectedControllerFilter() != steam.ControllerFilterFull {
+		t.Fatalf("expected ControllerFilterFull, got %v", appUI.selectedControllerFilter())
+	}
+	appUI.applyFiltersAndSort()
+	if len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 100 {
+		t.Fatalf("expected 1 full-controller game after apply, got %d", len(appUI.filteredGames))
 	}
 	appUI.controllerSelect.SetSelected("コントローラー対応")
+	appUI.applyFiltersAndSort()
 	if appUI.selectedControllerFilter() != steam.ControllerFilterAny || len(appUI.filteredGames) != 2 {
 		t.Fatalf("expected 2 controller-supported games, got %d", len(appUI.filteredGames))
 	}
 	appUI.controllerSelect.SetSelected("すべて")
 
 	appUI.vrSelect.SetSelected("VR対応")
+	appUI.applyFiltersAndSort()
 	if appUI.selectedVRFilter() != steam.VRFilterSupported || len(appUI.filteredGames) != 2 {
 		t.Fatalf("expected 2 VR-supported games, got %d", len(appUI.filteredGames))
 	}
 	appUI.vrSelect.SetSelected("VR専用")
+	appUI.applyFiltersAndSort()
 	if appUI.selectedVRFilter() != steam.VRFilterOnly || len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 300 {
 		t.Fatalf("expected 1 VR-only game, got %d", len(appUI.filteredGames))
 	}
 	appUI.vrSelect.SetSelected("すべて")
+	appUI.clearSearchConditionsDirty()
 }
 
 func TestFastScrollMultiplier(t *testing.T) {
@@ -617,8 +630,8 @@ func TestExclusionDialogOwnedOnSaleModeAndNameSort(t *testing.T) {
 	if len(appUI.filteredGames) != 2 {
 		t.Fatalf("saving exclusion config must not mutate already-fetched filteredGames, got %d", len(appUI.filteredGames))
 	}
-	if !appUI.nsfwSettingsDirty {
-		t.Fatalf("expected nsfwSettingsDirty=true after saving exclusion config")
+	if !appUI.searchConditionsDirty {
+		t.Fatalf("expected searchConditionsDirty=true after saving exclusion config")
 	}
 	if got := appUI.excludeBtn.Text; got != "除外(OFF)" {
 		t.Fatalf("expected excludeBtn label '除外(OFF)', got %q", got)
@@ -628,22 +641,69 @@ func TestExclusionDialogOwnedOnSaleModeAndNameSort(t *testing.T) {
 		t.Fatalf("expected Enabled=false persisted, got %+v err=%v", reloaded, err)
 	}
 
-	// 3. Name sort maps to Steam SortAlphabetical (1) and sorts owned/wishlist lists alphabetically
-	appUI.viewModeSelect.Selected = viewModeOwnedOnSale
-	appUI.sortSelect.Selected = "名前順 (Steam)"
+	// 3. Steam load-order dropdown maps 名前順 -> SortAlphabetical (1) and 発売日(新着順) -> SortReleaseDate (40)
+	appUI.steamSortSelect.SetSelected("名前順")
 	if got := appUI.selectedSteamSort(); got != steam.SortAlphabetical {
-		t.Fatalf("expected selectedSteamSort=%d for 名前順 (Steam), got %d", steam.SortAlphabetical, got)
+		t.Fatalf("expected selectedSteamSort=%d for 名前順, got %d", steam.SortAlphabetical, got)
+	}
+	appUI.steamSortSelect.SetSelected("発売日(新着順)")
+	if got := appUI.selectedSteamSort(); got != steam.SortReleaseDate {
+		t.Fatalf("expected selectedSteamSort=%d for 発売日(新着順), got %d", steam.SortReleaseDate, got)
 	}
 
-	// 4. Owned-on-sale view must ignore hideOwnedCheck so owned games remain visible
+	// 4. Owned view modes ignore hideOwnedCheck, and local sortSelect sorts alphabetically immediately
+	appUI.viewModeSelect.Selected = viewModeOwnedOnSale
+	appUI.sortSelect.SetSelected("名前順 (A→Z)")
 	appUI.hideOwnedCheck.SetChecked(true)
 	appUI.applyFiltersAndSort()
 	if len(appUI.filteredGames) != 2 {
 		t.Fatalf("expected 2 owned games visible even with hideOwnedCheck=true in owned mode, got %d", len(appUI.filteredGames))
 	}
 	if appUI.filteredGames[0].Game.Name != "Alpha Adventure" || appUI.filteredGames[1].Game.Name != "Zelda-like Game" {
-		t.Fatalf("expected alphabetical ordering in owned mode, got [%s, %s]", appUI.filteredGames[0].Game.Name, appUI.filteredGames[1].Game.Name)
+		t.Fatalf("expected alphabetical ordering via local sortSelect, got [%s, %s]", appUI.filteredGames[0].Game.Name, appUI.filteredGames[1].Game.Name)
 	}
+
+	// 5. All 8 view modes, catalog scopes, discountSelect auto-disable, and Early Access filter
+	appUI.viewModeSelect.SetSelected(viewModeReleased)
+	if appUI.selectedCatalogScope() != steam.CatalogScopeReleased || !appUI.discountSelect.Disabled() {
+		t.Fatalf("expected CatalogScopeReleased and disabled discountSelect for 発売中のゲーム")
+	}
+	appUI.viewModeSelect.SetSelected(viewModeComingSoon)
+	if appUI.selectedCatalogScope() != steam.CatalogScopeComingSoon || !appUI.discountSelect.Disabled() {
+		t.Fatalf("expected CatalogScopeComingSoon and disabled discountSelect for 近日登場（未発売のみ）")
+	}
+	appUI.viewModeSelect.SetSelected(viewModeAll)
+	if appUI.selectedCatalogScope() != steam.CatalogScopeAll || !appUI.discountSelect.Disabled() {
+		t.Fatalf("expected CatalogScopeAll and disabled discountSelect for すべて（未発売も）")
+	}
+	appUI.viewModeSelect.SetSelected(viewModeSales)
+	if appUI.selectedCatalogScope() != steam.CatalogScopeSales || appUI.discountSelect.Disabled() {
+		t.Fatalf("expected CatalogScopeSales and enabled discountSelect for セール一覧")
+	}
+
+	// Early Access filter combinations (wishlist local filtering check + server enum mapping)
+	appUI.hideOwnedCheck.SetChecked(false)
+	appUI.allGames[0].Game.IsEarlyAccess = true
+	appUI.allGames[1].Game.IsEarlyAccess = false
+	appUI.viewModeSelect.Selected = viewModeWishlistAll
+	appUI.earlyAccessSelect.SetSelected("早期アクセスのみ")
+	if appUI.selectedEarlyAccessFilter() != steam.EarlyAccessFilterOnly {
+		t.Fatalf("expected EarlyAccessFilterOnly")
+	}
+	appUI.applyFiltersAndSort()
+	if len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 20 {
+		t.Fatalf("expected only early-access AppID 20, got %+v", appUI.filteredGames)
+	}
+	appUI.earlyAccessSelect.SetSelected("早期アクセス除外")
+	if appUI.selectedEarlyAccessFilter() != steam.EarlyAccessFilterExclude {
+		t.Fatalf("expected EarlyAccessFilterExclude")
+	}
+	appUI.applyFiltersAndSort()
+	if len(appUI.filteredGames) != 1 || appUI.filteredGames[0].Game.AppID != 10 {
+		t.Fatalf("expected only non-early-access AppID 10, got %+v", appUI.filteredGames)
+	}
+	appUI.earlyAccessSelect.SetSelected("すべて")
+	appUI.viewModeSelect.Selected = viewModeOwnedOnSale
 
 	// 5. Owned-on-sale pager enables next/loadMore while unscanned owned entries remain
 	appUI.ownedEntriesCache = make([]steam.OwnedGameEntry, 200)

@@ -84,14 +84,15 @@ func (c *Client) FetchPopularTags(ctx context.Context) ([]Tag, error) {
 	return tags, nil
 }
 
-// QueryDiscountedGames fetches currently discounted games in Japan (JPY, Japanese titles when available).
-// When SearchTerm is specified, it searches across all Steam discounted games via the Store Search endpoint
-// and enriches the results via IStoreBrowseService/GetItems/v1.
+// QueryDiscountedGames fetches games in Japan (JPY, Japanese titles when available) matching opts.Scope
+// (discounted sales by default, or released / coming soon / all games).
+// When SearchTerm is specified, it searches via the Store Search endpoint and enriches via IStoreBrowseService/GetItems/v1.
 func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*QueryResult, error) {
 	if opts.Count <= 0 {
 		opts.Count = 50
 	}
-	if opts.MinDiscountPercent <= 0 {
+	isSalesScope := opts.Scope == CatalogScopeSales || opts.Scope == ""
+	if isSalesScope && opts.MinDiscountPercent <= 0 {
 		opts.MinDiscountPercent = 1
 	}
 	if strings.TrimSpace(opts.SearchTerm) != "" {
@@ -102,13 +103,28 @@ func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*
 		"type_filters": map[string]any{
 			"include_games": true,
 		},
-		"price_filters": map[string]any{
-			"min_discount_percent": opts.MinDiscountPercent,
-		},
 	}
-	if len(opts.TagIDs) > 0 {
-		mustMatch := make([]map[string]any, 0, len(opts.TagIDs))
-		for _, tid := range opts.TagIDs {
+	switch opts.Scope {
+	case CatalogScopeReleased:
+		filters["released_only"] = true
+	case CatalogScopeComingSoon:
+		filters["coming_soon_only"] = true
+	case CatalogScopeAll:
+		// No release-state or discount restriction
+	default:
+		filters["price_filters"] = map[string]any{
+			"min_discount_percent": opts.MinDiscountPercent,
+		}
+	}
+
+	mustTags := make([]int, 0, len(opts.TagIDs)+1)
+	mustTags = append(mustTags, opts.TagIDs...)
+	if opts.EarlyAccess == EarlyAccessFilterOnly && !containsInt(mustTags, TagIDEarlyAccess) {
+		mustTags = append(mustTags, TagIDEarlyAccess)
+	}
+	if len(mustTags) > 0 {
+		mustMatch := make([]map[string]any, 0, len(mustTags))
+		for _, tid := range mustTags {
 			mustMatch = append(mustMatch, map[string]any{
 				"tagids": []int{tid},
 			})
@@ -121,7 +137,11 @@ func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*
 	if exCDs := opts.Exclusion.ExcludedDescriptorIDs(); len(exCDs) > 0 {
 		filters["content_descriptors_excluded"] = exCDs
 	}
-	if exTags := opts.Exclusion.ExcludedTagIDs(); len(exTags) > 0 {
+	exTags := append([]int(nil), opts.Exclusion.ExcludedTagIDs()...)
+	if opts.EarlyAccess == EarlyAccessFilterExclude && !containsInt(exTags, TagIDEarlyAccess) {
+		exTags = append(exTags, TagIDEarlyAccess)
+	}
+	if len(exTags) > 0 {
 		filters["tagids_exclude"] = exTags
 	}
 
@@ -184,11 +204,15 @@ func (c *Client) QueryDiscountedGames(ctx context.Context, opts QueryOptions) (*
 
 	items := make([]GameItem, 0, len(apiResp.Response.StoreItems))
 	skipMatureShots := opts.Exclusion.IsActive()
+	includeNonDiscounted := !isSalesScope
 	for _, si := range apiResp.Response.StoreItems {
 		if opts.Exclusion.MatchesExcluded(si.ContentDescriptorIDs, si.TagIDs) {
 			continue
 		}
-		if item, ok := convertStoreItem(si, false, skipMatureShots); ok {
+		if item, ok := convertStoreItem(si, includeNonDiscounted, skipMatureShots); ok {
+			if !item.MatchesEarlyAccess(opts.EarlyAccess) {
+				continue
+			}
 			items = append(items, item)
 		}
 	}
@@ -217,19 +241,28 @@ func buildCategoryFilters(opts QueryOptions) []map[string]any {
 }
 
 func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (*QueryResult, error) {
+	isSalesScope := opts.Scope == CatalogScopeSales || opts.Scope == ""
+
 	params := url.Values{}
 	params.Set("term", strings.TrimSpace(opts.SearchTerm))
 	params.Set("start", strconv.Itoa(opts.Start))
 	params.Set("count", strconv.Itoa(opts.Count))
-	params.Set("specials", "1")
+	if isSalesScope {
+		params.Set("specials", "1")
+	}
 	params.Set("category1", "998") // Games only
 	params.Set("cc", "jp")
 	params.Set("l", "japanese")
 	params.Set("infinite", "1")
 
-	if len(opts.TagIDs) > 0 {
-		tagStrs := make([]string, 0, len(opts.TagIDs))
-		for _, tid := range opts.TagIDs {
+	reqTags := make([]int, 0, len(opts.TagIDs)+1)
+	reqTags = append(reqTags, opts.TagIDs...)
+	if opts.EarlyAccess == EarlyAccessFilterOnly && !containsInt(reqTags, TagIDEarlyAccess) {
+		reqTags = append(reqTags, TagIDEarlyAccess)
+	}
+	if len(reqTags) > 0 {
+		tagStrs := make([]string, 0, len(reqTags))
+		for _, tid := range reqTags {
 			tagStrs = append(tagStrs, strconv.Itoa(tid))
 		}
 		params.Set("tags", strings.Join(tagStrs, ","))
@@ -243,15 +276,22 @@ func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (
 	case VRFilterSupported:
 		params.Set("vrsupport", "402")
 	}
-	if opts.Sort == SortAlphabetical {
+	switch opts.Sort {
+	case SortAlphabetical:
 		params.Set("sort_by", "Name_ASC")
+	case SortReleaseDate:
+		params.Set("sort_by", "Released_DESC")
 	}
 	if exCDs := opts.Exclusion.ExcludedDescriptorIDs(); len(exCDs) > 0 {
 		for _, cd := range exCDs {
 			params.Add("excluded_content_descriptors[]", strconv.Itoa(cd))
 		}
 	}
-	if exTags := opts.Exclusion.ExcludedTagIDs(); len(exTags) > 0 {
+	exTags := append([]int(nil), opts.Exclusion.ExcludedTagIDs()...)
+	if opts.EarlyAccess == EarlyAccessFilterExclude && !containsInt(exTags, TagIDEarlyAccess) {
+		exTags = append(exTags, TagIDEarlyAccess)
+	}
+	if len(exTags) > 0 {
 		exTagStrs := make([]string, 0, len(exTags))
 		for _, tid := range exTags {
 			exTagStrs = append(exTagStrs, strconv.Itoa(tid))
@@ -305,15 +345,27 @@ func (c *Client) searchDiscountedGames(ctx context.Context, opts QueryOptions) (
 		return &QueryResult{TotalMatching: searchResp.TotalCount, Items: nil}, nil
 	}
 
-	detailed, err := c.FetchStoreItemsWithExclusion(ctx, appIDs, opts.APIKey, false, opts.Exclusion)
+	detailed, err := c.FetchStoreItemsWithExclusion(ctx, appIDs, opts.APIKey, !isSalesScope, opts.Exclusion)
 	if err != nil {
 		return nil, err
 	}
 
-	// Preserve Steam search result relevance ordering and enforce MinDiscountPercent + hardware criteria.
+	// Preserve Steam search result ordering and enforce Scope + MinDiscountPercent + EarlyAccess + hardware criteria.
 	byID := make(map[int]GameItem, len(detailed))
 	for _, it := range detailed {
-		if it.DiscountPercent >= opts.MinDiscountPercent && it.MatchesHardware(opts.Controller, opts.VR) {
+		if isSalesScope && it.DiscountPercent < opts.MinDiscountPercent {
+			continue
+		}
+		if opts.Scope == CatalogScopeReleased && it.IsComingSoon {
+			continue
+		}
+		if opts.Scope == CatalogScopeComingSoon && !it.IsComingSoon {
+			continue
+		}
+		if !it.MatchesEarlyAccess(opts.EarlyAccess) {
+			continue
+		}
+		if it.MatchesHardware(opts.Controller, opts.VR) {
 			byID[it.AppID] = it
 		}
 	}
@@ -369,6 +421,8 @@ type storeItemDTO struct {
 	AppID                int    `json:"appid"`
 	Name                 string `json:"name"`
 	Visible              bool   `json:"visible"`
+	IsFree               bool   `json:"is_free"`
+	IsEarlyAccess        bool   `json:"is_early_access"`
 	TagIDs               []int  `json:"tagids"`
 	ContentDescriptorIDs []int  `json:"content_descriptorids"`
 	BasicInfo struct {
@@ -387,7 +441,10 @@ type storeItemDTO struct {
 		MainCapsule    string `json:"main_capsule"`
 	} `json:"assets"`
 	Release struct {
-		SteamReleaseDate int64 `json:"steam_release_date"`
+		SteamReleaseDate         int64  `json:"steam_release_date"`
+		IsComingSoon             bool   `json:"is_coming_soon"`
+		IsEarlyAccess            bool   `json:"is_early_access"`
+		CustomReleaseDateMessage string `json:"custom_release_date_message"`
 	} `json:"release"`
 	Platforms struct {
 		Windows         bool `json:"windows"`

@@ -34,8 +34,9 @@ var presetStatusBadges = []string{
 
 // showcaseWindow manages the separate Showcase List & PNG Card Sheet Editor window.
 type showcaseWindow struct {
-	owner *AppUI
-	win   fyne.Window
+	owner     *AppUI
+	win       fyne.Window
+	nmsBanner *nmsFooterBanner
 
 	activeListIdx int
 	activeItemIdx int
@@ -723,7 +724,8 @@ func (sw *showcaseWindow) buildUI() {
 	split := container.NewHSplit(leftTabs, rightPane)
 	split.Offset = 0.38
 
-	root := container.NewBorder(topBar, nil, nil, nil, split)
+	sw.nmsBanner = newNMSFooterBanner(sw.owner.isDark, sw.owner.openExternalURL)
+	root := container.NewBorder(topBar, sw.nmsBanner.Root(), nil, nil, split)
 	sw.win.SetContent(root)
 }
 

@@ -267,6 +267,9 @@ type AppUI struct {
 	markJPBtn        *widget.Button
 	markForeignBtn   *widget.Button
 	clearMarkBtn     *widget.Button
+
+	// Permanent joke-branch footer banner
+	nmsBanner *nmsFooterBanner
 }
 
 var (
@@ -1117,7 +1120,8 @@ func (u *AppUI) buildLayout() {
 	split := container.NewHSplit(leftPane, detailScroll)
 	split.Offset = 0.54
 
-	root := container.NewBorder(topBox, nil, nil, nil, split)
+	u.nmsBanner = newNMSFooterBanner(u.isDark, u.openExternalURL)
+	root := container.NewBorder(topBox, u.nmsBanner.Root(), nil, nil, split)
 	u.window.SetContent(root)
 
 	// Attach change callbacks only after all widgets are fully constructed.
@@ -1211,6 +1215,12 @@ func (u *AppUI) toggleTheme() {
 	u.updateThemeButtonLabel()
 	u.gameList.Refresh()
 	u.detailDesc.Refresh()
+	if u.nmsBanner != nil {
+		u.nmsBanner.RefreshTheme()
+	}
+	if u.showcaseWin != nil && u.showcaseWin.nmsBanner != nil {
+		u.showcaseWin.nmsBanner.RefreshTheme()
+	}
 	u.updateDetailPanel()
 }
 

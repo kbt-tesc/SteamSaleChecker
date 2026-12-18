@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -324,7 +325,7 @@ func NewAppUI(a fyne.App, dataDir string, th ...*JapaneseTheme) *AppUI {
 	a.Settings().SetTheme(themeObj)
 
 	w := a.NewWindow("Steam セールチェッカー (日本デベロッパー対応)")
-	w.Resize(fyne.NewSize(1400, 880))
+	w.Resize(fyne.NewSize(1460, 880))
 
 	u := &AppUI{
 		fyneApp:       a,
@@ -693,17 +694,17 @@ func (u *AppUI) buildLayout() {
 	u.progressBar = widget.NewProgressBarInfinite()
 	u.progressBar.Hide()
 
-	searchCondLbl := widget.NewLabelWithStyle("検索条件:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	searchConditionFlow := container.New(newFlowWrapLayout(10, 4, 1360),
+	searchCondLbl := widget.NewLabelWithStyle("検索:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	searchConditionFlow := container.New(newFlowWrapLayout(4, 4, 1440),
 		searchCondLbl,
-		container.NewHBox(widget.NewLabel("表示:"), u.viewModeSelect),
-		container.NewHBox(widget.NewLabel("早期アクセス:"), u.earlyAccessSelect),
-		container.NewHBox(widget.NewLabel("タグ:"), u.tagSelect),
-		container.NewHBox(widget.NewLabel("コントローラー:"), u.controllerSelect),
-		container.NewHBox(widget.NewLabel("VR:"), wrapCompactSelect(u.vrSelect, 92)),
-		container.NewHBox(widget.NewLabel("割引:"), wrapCompactSelect(u.discountSelect, 98)),
-		container.NewHBox(widget.NewLabel("取得順:"), u.steamSortSelect),
-		container.NewHBox(widget.NewLabel("件数:"), wrapCompactSelect(u.countSelect, 88)),
+		container.NewHBox(widget.NewLabel("表示:"), wrapCompactSelect(u.viewModeSelect, 160)),
+		container.NewHBox(widget.NewLabel("早期:"), wrapCompactSelect(u.earlyAccessSelect, 120)),
+		container.NewHBox(widget.NewLabel("タグ:"), wrapCompactSelect(u.tagSelect, 130)),
+		container.NewHBox(widget.NewLabel("操作:"), wrapCompactSelect(u.controllerSelect, 132)),
+		container.NewHBox(widget.NewLabel("VR:"), wrapCompactSelect(u.vrSelect, 76)),
+		container.NewHBox(widget.NewLabel("割引:"), wrapCompactSelect(u.discountSelect, 84)),
+		container.NewHBox(widget.NewLabel("順:"), wrapCompactSelect(u.steamSortSelect, 114)),
+		container.NewHBox(widget.NewLabel("件数:"), wrapCompactSelect(u.countSelect, 76)),
 	)
 
 	searchBarRight := container.NewHBox(
@@ -718,14 +719,14 @@ func (u *AppUI) buildLayout() {
 	)
 	searchBarRow := container.NewBorder(nil, nil, nil, searchBarRight, u.searchEntry)
 
-	localFilterLbl := widget.NewLabelWithStyle("即時絞込:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	instantFilterFlow := container.New(newFlowWrapLayout(10, 4, 1360),
+	localFilterLbl := widget.NewLabelWithStyle("絞込:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	instantFilterFlow := container.New(newFlowWrapLayout(8, 4, 1380),
 		localFilterLbl,
-		container.NewHBox(widget.NewLabel("開発元:"), u.originSelect),
-		container.NewHBox(widget.NewLabel("上限:"), u.maxPriceSelect),
-		container.NewHBox(widget.NewLabel("価格:"), u.priceLowSelect),
-		container.NewHBox(widget.NewLabel("評価:"), u.minReviewSelect),
-		container.NewHBox(widget.NewLabel("並び替え:"), u.sortSelect),
+		container.NewHBox(widget.NewLabel("開発元:"), wrapCompactSelect(u.originSelect, 120)),
+		container.NewHBox(widget.NewLabel("上限:"), wrapCompactSelect(u.maxPriceSelect, 106)),
+		container.NewHBox(widget.NewLabel("価格:"), wrapCompactSelect(u.priceLowSelect, 126)),
+		container.NewHBox(widget.NewLabel("評価:"), wrapCompactSelect(u.minReviewSelect, 146)),
+		container.NewHBox(widget.NewLabel("並び:"), wrapCompactSelect(u.sortSelect, 148)),
 		u.hideOwnedCheck,
 		u.wishlistOnlyCheck,
 	)
@@ -2446,25 +2447,82 @@ func (u *AppUI) saveTrailer(movie steam.MovieItem, gameName string) {
 
 	defName := steam.SanitizeTrailerFilename(gameName, movie.Name)
 	showNativeSaveMP4Dialog(u.window, defName, func(destPath string) {
-		u.statusLabel.SetText("動画を保存中: " + filepath.Base(destPath) + " ...")
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
-			method, err := steam.DownloadTrailer(ctx, movie, destPath)
-			fyne.Do(func() {
-				resetState()
-				if err != nil {
-					u.statusLabel.SetText("動画保存エラー: " + err.Error())
-					dialog.ShowError(err, u.window)
-					return
-				}
-				u.statusLabel.SetText(fmt.Sprintf("動画を保存しました (%s): %s", method, filepath.Base(destPath)))
-			})
-		}()
+		u.runTrailerDownload(movie, destPath, resetState)
 	}, func() {
 		resetState()
 		u.statusLabel.SetText("動画の保存をキャンセルしました")
 	})
+}
+
+func (u *AppUI) runTrailerDownload(movie steam.MovieItem, destPath string, resetState func()) {
+	u.statusLabel.SetText("動画を保存中: " + filepath.Base(destPath) + " ...")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		method, err := steam.DownloadTrailer(ctx, movie, destPath)
+		fyne.Do(func() {
+			if err != nil {
+				if errors.Is(err, steam.ErrFFmpegRequired) && steam.CanAutoInstallFFmpeg() {
+					resetState()
+					u.promptInstallFFmpegAndRetry(movie, destPath)
+					return
+				}
+				resetState()
+				u.statusLabel.SetText("動画保存エラー: " + err.Error())
+				dialog.ShowError(err, u.window)
+				return
+			}
+			resetState()
+			u.statusLabel.SetText(fmt.Sprintf("動画を保存しました (%s): %s", method, filepath.Base(destPath)))
+		})
+	}()
+}
+
+func (u *AppUI) promptInstallFFmpegAndRetry(movie steam.MovieItem, destPath string) {
+	msg := widget.NewLabel(
+		"この動画は内蔵リマクサ非対応の HLS 形式のため、保存に ffmpeg が必要です。\n\n" +
+			"winget を使って ffmpeg (Gyan.FFmpeg) を自動インストールし、そのまま保存を再試行しますか？",
+	)
+	msg.Wrapping = fyne.TextWrapWord
+
+	d := dialog.NewCustomConfirm("ffmpeg の自動インストール", "ffmpeg をインストール (winget)", "キャンセル", msg, func(ok bool) {
+		if !ok {
+			u.statusLabel.SetText("動画の保存をキャンセルしました")
+			return
+		}
+		u.savingVideo = true
+		if u.detailSaveVideoBtn != nil {
+			u.detailSaveVideoBtn.SetText("ffmpeg導入中...")
+			u.detailSaveVideoBtn.Disable()
+		}
+		u.statusLabel.SetText("ffmpeg を winget でインストール中... (数十秒かかります)")
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			err := steam.InstallFFmpeg(ctx)
+			fyne.Do(func() {
+				resetState := func() {
+					u.savingVideo = false
+					if u.detailSaveVideoBtn != nil {
+						u.detailSaveVideoBtn.SetText("動画を保存 (.mp4)")
+						u.detailSaveVideoBtn.Enable()
+					}
+				}
+				if err != nil {
+					resetState()
+					u.statusLabel.SetText("ffmpeg インストールエラー: " + err.Error())
+					dialog.ShowError(err, u.window)
+					return
+				}
+				if u.detailSaveVideoBtn != nil {
+					u.detailSaveVideoBtn.SetText("保存中...")
+				}
+				u.runTrailerDownload(movie, destPath, resetState)
+			})
+		}()
+	}, u.window)
+	d.Resize(fyne.NewSize(460, 210))
+	d.Show()
 }
 
 func (u *AppUI) openMediaLightbox(startIdx int, g steam.GameItem) {

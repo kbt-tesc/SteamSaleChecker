@@ -303,12 +303,15 @@ func (f *flowWrapLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 		maxW = 240
 	}
 
-	var x, y, rowH, usedW float32
+	var x, y, rowH, maxItemW float32
 	for _, obj := range objects {
 		if !obj.Visible() {
 			continue
 		}
 		ms := obj.MinSize()
+		if ms.Width > maxItemW {
+			maxItemW = ms.Width
+		}
 		w := ms.Width
 		if w > maxW {
 			w = maxW
@@ -318,16 +321,15 @@ func (f *flowWrapLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 			y += rowH + f.vGap
 			rowH = 0
 		}
-		if x+w > usedW {
-			usedW = x + w
-		}
 		x += w + f.hGap
 		if ms.Height > rowH {
 			rowH = ms.Height
 		}
 	}
 	totalH := y + rowH
-	return fyne.NewSize(usedW, totalH)
+	// Return the widest single child as minimum width (never the full unwrapped row width),
+	// so widening the window into a single line never prevents shrinking it back down.
+	return fyne.NewSize(maxItemW, totalH)
 }
 
 // fixedWidthLayout constrains a single child (e.g. a compact widget.Select) to a specific width

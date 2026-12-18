@@ -861,3 +861,65 @@ func TestDetailVideoSaveButtonVisibilityAndImageLRUCache(t *testing.T) {
 		t.Fatalf("expected >80%% memory savings from downscaling: shrunk=%d wide=%d", estimateImageBytes(shrunk), estimateImageBytes(wide))
 	}
 }
+
+func TestSearchRowFitsSingleLineAndRemainsShrinkable(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	a.Settings().SetTheme(NewJapaneseTheme())
+
+	appUI := NewAppUI(a, t.TempDir())
+	// Simulate loading a very long Japanese tag option into tagSelect
+	appUI.tagSelect.Options = append(appUI.tagSelect.Options, "2Dプラットフォームアクションアドベンチャー")
+	appUI.tagSelect.Refresh()
+
+	// Verify single-line fit even at 1340px (giving >120px margin at 1460px initial width for Windows CJK font metrics)
+	appUI.Window().Resize(fyne.NewSize(1340, 880))
+
+	// Find searchConditionFlow and instantFilterFlow inside root border's top VBox
+	root, ok := appUI.Window().Content().(*fyne.Container)
+	if !ok || len(root.Objects) < 2 {
+		t.Fatalf("unexpected root container")
+	}
+	var topBox *fyne.Container
+	for _, obj := range root.Objects {
+		if c, ok := obj.(*fyne.Container); ok && len(c.Objects) >= 4 {
+			topBox = c
+			break
+		}
+	}
+	if topBox == nil {
+		t.Fatalf("could not locate topBox")
+	}
+	searchFlow, ok := topBox.Objects[0].(*fyne.Container)
+	if !ok {
+		t.Fatalf("expected searchConditionFlow at topBox.Objects[0]")
+	}
+	filterFlow, ok := topBox.Objects[3].(*fyne.Container)
+	if !ok {
+		t.Fatalf("expected instantFilterFlow at topBox.Objects[3]")
+	}
+
+	// 1. At initial 1400px width, every child in searchConditionFlow and instantFilterFlow must be on 1 line (Y == 0)
+	for i, child := range searchFlow.Objects {
+		if child.Position().Y != 0 {
+			t.Fatalf("searchConditionFlow child %d wrapped onto a second line at 1400px (pos=%v, size=%v)", i, child.Position(), child.Size())
+		}
+	}
+	for i, child := range filterFlow.Objects {
+		if child.Position().Y != 0 {
+			t.Fatalf("instantFilterFlow child %d wrapped onto a second line at 1400px (pos=%v, size=%v)", i, child.Position(), child.Size())
+		}
+	}
+
+	// 2. After widening to 1800px, MinSize().Width must stay small (< 400px) so the window can still be shrunk!
+	appUI.Window().Resize(fyne.NewSize(1800, 880))
+	if minW := searchFlow.MinSize().Width; minW >= 400 {
+		t.Fatalf("searchConditionFlow MinSize().Width=%v is too wide after widening; window cannot shrink", minW)
+	}
+	if minW := filterFlow.MinSize().Width; minW >= 400 {
+		t.Fatalf("instantFilterFlow MinSize().Width=%v is too wide after widening; window cannot shrink", minW)
+	}
+	if winMinW := appUI.Window().Content().MinSize().Width; winMinW >= 1200 {
+		t.Fatalf("window content MinSize().Width=%v blocks shrinking below 1200px", winMinW)
+	}
+}

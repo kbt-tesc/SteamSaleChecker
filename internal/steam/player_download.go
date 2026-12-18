@@ -3,6 +3,7 @@ package steam
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,10 @@ import (
 	"time"
 	"unicode"
 )
+
+// ErrFFmpegRequired is returned when an HLS stream cannot be remuxed by the built-in
+// pure-Go fMP4 remuxer (e.g. legacy MPEG-TS) and ffmpeg is not installed.
+var ErrFFmpegRequired = errors.New("この動画形式の保存には ffmpeg が必要です")
 
 // SanitizeTrailerFilename builds a safe Windows/POSIX .mp4 filename from game and movie names.
 func SanitizeTrailerFilename(gameTitle, movieName string) string {
@@ -113,12 +118,23 @@ func DownloadTrailer(ctx context.Context, m MovieItem, destPath string) (method 
 
 	if m.HLSURL != "" {
 		if u, ok := isAllowedSteamMediaURL(m.HLSURL); ok {
+			// 1. Try built-in pure-Go lossless fMP4 HLS remuxer first (zero external dependencies).
+			pureErr := downloadHLSViaPureGo(ctx, u.String(), partPath)
+			if pureErr == nil {
+				if err := replaceFile(partPath, destPath); err != nil {
+					return "", err
+				}
+				return "HLS→MP4保存 (内蔵)", nil
+			}
+			_ = os.Remove(partPath)
+
+			// 2. Fallback to ffmpeg for legacy MPEG-TS or unusual HLS streams.
 			ffmpegPath := findFFmpeg()
 			if ffmpegPath == "" {
 				if mp4Err != nil {
-					return "", fmt.Errorf("MP4取得失敗 (%v) かつ HLS 変換用の ffmpeg が見つかりません", mp4Err)
+					return "", fmt.Errorf("%w（MP4取得失敗: %v / 内蔵変換失敗: %v）", ErrFFmpegRequired, mp4Err, pureErr)
 				}
-				return "", fmt.Errorf("この動画は HLS 形式のみのため保存には ffmpeg が必要です（winget install Gyan.FFmpeg 等）")
+				return "", fmt.Errorf("%w（内蔵変換非対応: %v）", ErrFFmpegRequired, pureErr)
 			}
 			if err := downloadHLSViaFFmpeg(ctx, ffmpegPath, u.String(), partPath); err != nil {
 				return "", err
